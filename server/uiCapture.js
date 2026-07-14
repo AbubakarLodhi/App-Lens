@@ -1,0 +1,424 @@
+import { randomUUID } from "crypto";
+import { launchBrowser } from "./puppeteerUtils.js";
+import { autoScrollPage } from "./pageScroll.js";
+import { isAuthEnabled, performLogin } from "./siteAuth.js";
+
+export const SCAN_RENDER_WAIT_MS = 5000;
+
+const LEVEL_MAP = {
+  log: "log",
+  debug: "debug",
+  info: "info",
+  warning: "warn",
+  warn: "warn",
+  error: "error",
+};
+
+const BENIGN_RESOURCE_PATTERNS = [
+  /favicon\.ico/i,
+  /apple-touch-icon/i,
+  /manifest\.json/i,
+  /site\.webmanifest/i,
+  /browserconfig\.xml/i,
+  /robots\.txt/i,
+];
+
+function isBenignResource(url) {
+  return BENIGN_RESOURCE_PATTERNS.some((pattern) => pattern.test(url));
+}
+
+export function toConsoleEntry(url, level, message, kind) {
+  return {
+    id: randomUUID(),
+    level: LEVEL_MAP[level] ?? "log",
+    message,
+    timestamp: new Date().toISOString(),
+    source: url,
+    kind,
+  };
+}
+
+function classifyHttpFailure(pageUrl, requestUrl, status, isNavigation) {
+  if (isNavigation) {
+    return toConsoleEntry(
+      pageUrl,
+      status >= 500 ? "error" : "error",
+      `Page request returned HTTP ${status}: ${requestUrl}`,
+      "page",
+    );
+  }
+
+  if (isBenignResource(requestUrl)) {
+    return toConsoleEntry(
+      pageUrl,
+      "warn",
+      `Minor sub-resource missing (HTTP ${status}): ${requestUrl} — page itself loaded fine`,
+      "resource",
+    );
+  }
+
+  return toConsoleEntry(
+    pageUrl,
+    status >= 500 ? "error" : "warn",
+    `Sub-resource HTTP ${status}: ${requestUrl}`,
+    "resource",
+  );
+}
+
+const SELECTOR_HELPERS = `
+  function esc(v) { return v.replace(/\\\\/g, "\\\\\\\\").replace(/"/g, '\\\\"'); }
+  function escId(v) {
+    if (typeof CSS !== "undefined" && CSS.escape) return CSS.escape(v);
+    return v.replace(/([!"#$%&'()*+,./:;<=>?@[\\\\\\]^\\\`{|}~])/g, "\\\\$1");
+  }
+  function buildSel(el) {
+    const tag = el.tagName.toLowerCase();
+    const id = (el.id || "").trim();
+    if (id) return "#" + escId(id);
+    const testId = (el.getAttribute("data-testid") || "").trim();
+    if (testId) return '[data-testid="' + esc(testId) + '"]';
+    const name = (el.getAttribute("name") || "").trim();
+    if (name && ["input", "select", "textarea", "button"].indexOf(tag) >= 0) {
+      return tag + '[name="' + esc(name) + '"]';
+    }
+    const classes = Array.from(el.classList).filter(Boolean);
+    if (classes.length > 0) return tag + classes.map((c) => "." + escId(c)).join("");
+    if (tag === "input") {
+      const type = (el.getAttribute("type") || "").trim();
+      if (type) return 'input[type="' + esc(type) + '"]';
+    }
+    if (tag === "a") {
+      const href = (el.getAttribute("href") || "").trim();
+      if (href && href !== "#" && href.indexOf("javascript:") !== 0) {
+        return 'a[href="' + esc(href) + '"]';
+      }
+    }
+    if (tag === "img") {
+      const src = (el.getAttribute("src") || "").trim();
+      if (src) {
+        const fragment = src.split("/").pop().split("?")[0];
+        if (fragment) return 'img[src*="' + esc(fragment) + '"]';
+      }
+      const alt = (el.getAttribute("alt") || "").trim();
+      if (alt) return 'img[alt="' + esc(alt) + '"]';
+    }
+    return tag;
+  }
+  function countSel(selector) {
+    try { return document.querySelectorAll(selector).length; } catch (e) { return 99999; }
+  }
+  function verifiedSel(el) {
+    const direct = buildSel(el);
+    if (countSel(direct) === 1) return direct;
+    const parent = el.parentElement;
+    if (parent) {
+      const nested = buildSel(parent) + " > " + buildSel(el);
+      if (countSel(nested) === 1) return nested;
+      const siblings = Array.from(parent.children).filter((c) => c.tagName === el.tagName);
+      const index = siblings.indexOf(el) + 1;
+      if (index > 0) {
+        const nth = buildSel(el) + ":nth-of-type(" + index + ")";
+        if (countSel(nth) === 1) return nth;
+      }
+    }
+    return direct;
+  }
+`;
+
+const INSPECT_ELEMENTS_SCRIPT = `(() => {
+  ${SELECTOR_HELPERS}
+  const selector =
+    "button, a, input, select, textarea, img, h1, h2, h3, h4, h5, h6, nav, header, footer, section, [data-testid], [role]";
+
+  const results = [];
+  document.querySelectorAll(selector).forEach((el) => {
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return;
+    const styles = getComputedStyle(el);
+    const text = (el.textContent ?? "").trim().slice(0, 80);
+    results.push({
+      tag: el.tagName.toLowerCase(),
+      id: el.id || "—",
+      classes: el.className?.toString?.() || "—",
+      text: text || "—",
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      backgroundColor: styles.backgroundColor,
+      color: styles.color,
+      fontSize: styles.fontSize,
+      fontFamily: (styles.fontFamily.split(",")[0] || "").trim(),
+      margin: styles.margin,
+      padding: styles.padding,
+      borderRadius: styles.borderRadius,
+      display: styles.display,
+      selector: verifiedSel(el),
+      interactable:
+        styles.visibility !== "hidden" &&
+        styles.display !== "none" &&
+        styles.pointerEvents !== "none" &&
+        !el.disabled,
+    });
+  });
+  return results;
+})()`;
+
+const EXTRACT_COLORS_SCRIPT = `(() => {
+  ${SELECTOR_HELPERS}
+  const colorMap = new Map();
+
+  document.querySelectorAll("*").forEach((el) => {
+    const styles = getComputedStyle(el);
+    [styles.color, styles.backgroundColor, styles.borderColor].forEach((color) => {
+      if (!color || color === "rgba(0, 0, 0, 0)" || color === "transparent") return;
+      const existing = colorMap.get(color) ?? { count: 0, elements: new Set() };
+      existing.count += 1;
+      existing.elements.add(verifiedSel(el));
+      colorMap.set(color, existing);
+    });
+  });
+
+  return Array.from(colorMap.entries())
+    .map(([color, data]) => ({
+      color,
+      count: data.count,
+      elements: Array.from(data.elements).slice(0, 5),
+    }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 30);
+})()`;
+
+const EXTRACT_LINKS_SCRIPT = `(() => {
+  const seen = new Set();
+  const navLinks = [];
+  const otherLinks = [];
+
+  function pushLink(a, bucket) {
+    const href = a.getAttribute("href");
+    if (!href || href.startsWith("#") || href.startsWith("javascript:")) return;
+    try {
+      const url = new URL(href, location.href).href;
+      if (seen.has(url)) return;
+      seen.add(url);
+      bucket.push({ url, text: (a.textContent ?? "").trim() || url });
+    } catch {
+      // skip invalid URLs
+    }
+  }
+
+  document
+    .querySelectorAll('nav a[href], header a[href], aside a[href], [role="navigation"] a[href]')
+    .forEach((a) => pushLink(a, navLinks));
+
+  document.querySelectorAll("a[href]").forEach((a) => {
+    const inNav = a.closest('nav, header, aside, [role="navigation"]');
+    if (inNav) return;
+    pushLink(a, otherLinks);
+  });
+
+  return [...navLinks, ...otherLinks];
+})()`;
+
+async function evaluateWithRetry(page, script) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await page.evaluate(script);
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+  }
+  return null;
+}
+
+export function sortConsoleEntries(entries) {
+  const kindOrder = { page: 0, script: 1, resource: 2 };
+  return [...entries].sort((a, b) => {
+    const kindDiff = (kindOrder[a.kind] ?? 9) - (kindOrder[b.kind] ?? 9);
+    if (kindDiff !== 0) return kindDiff;
+    const levelDiff = (a.level === "error" ? 0 : a.level === "warn" ? 1 : 2) -
+      (b.level === "error" ? 0 : b.level === "warn" ? 1 : 2);
+    if (levelDiff !== 0) return levelDiff;
+    return a.message.localeCompare(b.message);
+  });
+}
+
+export function attachConsoleListeners(page, url, push) {
+  page.on("console", (msg) => {
+    const text = msg.text();
+    if (text.includes("Failed to load resource")) return;
+    push(toConsoleEntry(url, msg.type(), text, "script"));
+  });
+
+  page.on("pageerror", (err) => {
+    push(toConsoleEntry(url, "error", err.message, "script"));
+  });
+
+  page.on("response", (response) => {
+    const status = response.status();
+    if (status < 400) return;
+    const requestUrl = response.url();
+    const isNavigation = response.request().isNavigationRequest();
+    push(classifyHttpFailure(url, requestUrl, status, isNavigation));
+  });
+}
+
+export function createConsoleCollector() {
+  const consoleEntries = [];
+  const seen = new Set();
+  const push = (entry) => {
+    const key = `${entry.kind}|${entry.level}|${entry.message}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    consoleEntries.push(entry);
+  };
+  return { consoleEntries, push };
+}
+
+export async function gotoPage(page, url, push) {
+  try {
+    return await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
+  } catch {
+    try {
+      return await page.goto(url, { waitUntil: "load", timeout: 30000 });
+    } catch (err) {
+      push(toConsoleEntry(url, "error", `Navigation error: ${err.message}`, "page"));
+      return null;
+    }
+  }
+}
+
+export async function snapshotOpenPage(page, url, waitMs, push, response = null, options = {}) {
+  await page
+    .waitForFunction(() => document.body?.innerText?.trim().length > 20, { timeout: 15000 })
+    .catch(() => {});
+
+  await new Promise((resolve) => setTimeout(resolve, waitMs));
+  await page.waitForNetworkIdle({ idleTime: 500, timeout: 3000 }).catch(() => {});
+
+  try {
+    await autoScrollPage(page, {
+      liveScan: !!options.liveScan,
+      onStep: options.onScrollStep,
+      shouldCancel: options.shouldCancel,
+    });
+  } catch (err) {
+    if (options.shouldCancel?.()) throw err;
+    push(
+      toConsoleEntry(
+        url,
+        "warn",
+        `Page scroll skipped: ${err instanceof Error ? err.message : "scroll failed"}`,
+        "page",
+      ),
+    );
+  }
+
+  const hasContent = await page
+    .evaluate(() => (document.body?.innerText?.trim().length ?? 0) > 20)
+    .catch(() => false);
+
+  if (hasContent && response?.ok?.()) {
+    const title = await page.title().catch(() => "");
+    push(
+      toConsoleEntry(
+        url,
+        "info",
+        `Page loaded successfully (HTTP ${response.status()})${title ? ` — ${title}` : ""}`,
+        "page",
+      ),
+    );
+  } else if (response && !response.ok()) {
+    push(
+      toConsoleEntry(
+        url,
+        "error",
+        `Page returned HTTP ${response.status()}: ${response.url()}`,
+        "page",
+      ),
+    );
+  } else if (!hasContent) {
+    push(
+      toConsoleEntry(
+        url,
+        "error",
+        "Page loaded but no visible content was detected after rendering",
+        "page",
+      ),
+    );
+  }
+
+  const [elements, colors, links, html] = await Promise.all([
+    evaluateWithRetry(page, INSPECT_ELEMENTS_SCRIPT),
+    evaluateWithRetry(page, EXTRACT_COLORS_SCRIPT),
+    evaluateWithRetry(page, EXTRACT_LINKS_SCRIPT),
+    page.content().catch(() => ""),
+  ]);
+
+  return {
+    elements: Array.isArray(elements) ? elements : [],
+    colors: Array.isArray(colors) ? colors : [],
+    links: Array.isArray(links) ? links : [],
+    html: typeof html === "string" ? html : "",
+  };
+}
+
+export async function capturePageFromUrl(url, waitMs = SCAN_RENDER_WAIT_MS, auth = null) {
+  const browser = await launchBrowser();
+
+  try {
+    const page = await browser.newPage();
+    const { consoleEntries, push } = createConsoleCollector();
+
+    attachConsoleListeners(page, url, push);
+
+    await page.setViewport({ width: 1280, height: 900 });
+
+    let response = null;
+    let skipGoto = false;
+
+    if (isAuthEnabled(auth)) {
+      const loginResult = await performLogin(
+        page,
+        { ...auth, targetUrl: url },
+        {
+          navigateToTarget: true,
+          onStep: (message) => push(toConsoleEntry(url, "info", `[Login] ${message}`, "auth")),
+        },
+      );
+      push(
+        toConsoleEntry(
+          url,
+          "info",
+          `Authenticated — landed on ${loginResult.finalUrl}${loginResult.title ? ` (${loginResult.title})` : ""}`,
+          "auth",
+        ),
+      );
+      skipGoto = true;
+      response = { ok: () => true, status: () => 200, url: () => loginResult.finalUrl };
+    }
+
+    if (!skipGoto) {
+      response = await gotoPage(page, url, push);
+    }
+
+    const snapshot = await snapshotOpenPage(page, url, waitMs, push, response);
+
+    return {
+      ...snapshot,
+      consoleEntries: sortConsoleEntries(consoleEntries),
+    };
+  } finally {
+    await browser.close();
+  }
+}
+
+export async function captureUiFromUrl(url, waitMs = SCAN_RENDER_WAIT_MS, auth = null) {
+  const { elements, colors } = await capturePageFromUrl(url, waitMs, auth);
+  return { elements, colors };
+}
+
+export async function captureColorsFromUrl(url, waitMs = SCAN_RENDER_WAIT_MS, auth = null) {
+  const { colors } = await capturePageFromUrl(url, waitMs, auth);
+  return colors;
+}

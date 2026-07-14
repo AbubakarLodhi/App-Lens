@@ -1,0 +1,64 @@
+import { GoogleOAuthProvider } from "@react-oauth/google";
+import { BrowserRouter, Route, Routes } from "react-router-dom";
+import Layout from "./components/Layout";
+import ProtectedRoute from "./components/ProtectedRoute";
+import { AppProvider } from "./context/AppContext";
+import { AuthProvider } from "./context/AuthContext";
+import BrokenLinks from "./pages/BrokenLinks";
+import ConsoleLogs from "./pages/ConsoleLogs";
+import Dashboard from "./pages/Dashboard";
+import DemoPage from "./pages/DemoPage";
+import Login from "./pages/Login";
+import Projects from "./pages/Projects";
+import Reports from "./pages/Reports";
+import Screenshots from "./pages/Screenshots";
+import SignUp from "./pages/SignUp";
+import TestCases from "./pages/TestCases";
+import UIInspector from "./pages/UIInspector";
+import VideoRecording from "./pages/VideoRecording";
+import "./styles/global.css";
+
+const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID ?? "";
+
+function AppRoutes() {
+  return (
+    <BrowserRouter>
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route path="/signup" element={<SignUp />} />
+        <Route path="/demo" element={<DemoPage />} />
+        <Route element={<ProtectedRoute />}>
+          <Route element={<Layout />}>
+            <Route path="/" element={<Dashboard />} />
+            <Route path="/inspector" element={<UIInspector />} />
+            <Route path="/links" element={<BrokenLinks />} />
+            <Route path="/console" element={<ConsoleLogs />} />
+            <Route path="/screenshots" element={<Screenshots />} />
+            <Route path="/recording" element={<VideoRecording />} />
+            <Route path="/test-cases" element={<TestCases />} />
+            <Route path="/reports" element={<Reports />} />
+            <Route path="/projects" element={<Projects />} />
+          </Route>
+        </Route>
+      </Routes>
+    </BrowserRouter>
+  );
+}
+
+function App() {
+  const app = (
+    <AuthProvider>
+      <AppProvider>
+        <AppRoutes />
+      </AppProvider>
+    </AuthProvider>
+  );
+
+  if (GOOGLE_CLIENT_ID.endsWith(".apps.googleusercontent.com")) {
+    return <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>{app}</GoogleOAuthProvider>;
+  }
+
+  return app;
+}
+
+export default App;

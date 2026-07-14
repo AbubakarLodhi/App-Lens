@@ -1,0 +1,87 @@
+import cors from "cors";
+import express from "express";
+import authRoutes from "./routes/auth.js";
+import consoleRoutes from "./routes/console.js";
+import linkRoutes from "./routes/links.js";
+import colorRoutes from "./routes/colors.js";
+import uiRoutes from "./routes/ui.js";
+import screenshotRoutes from "./routes/screenshot.js";
+import headlessRoutes from "./routes/headless.js";
+import interactionRoutes from "./routes/interactions.js";
+import "./db.js";
+
+const PORT = process.env.PORT || 3001;
+const app = express();
+
+app.use(cors({ origin: true, credentials: true }));
+app.use(express.json());
+
+app.get("/api/health", (_req, res) => {
+  res.json({
+    ok: true,
+    service: "AppLens API",
+    capabilities: [
+      "capture-page",
+      "capture-ui",
+      "capture-colors",
+      "capture-console",
+      "capture-screenshot",
+      "check-link",
+      "check-links",
+      "run-test-interactions",
+    ],
+  });
+});
+
+app.use("/api/auth", authRoutes);
+app.use("/api", consoleRoutes);
+app.use("/api", linkRoutes);
+app.use("/api", colorRoutes);
+app.use("/api", uiRoutes);
+app.use("/api", screenshotRoutes);
+app.use("/api", headlessRoutes);
+app.use("/api", interactionRoutes);
+
+app.get("/", (_req, res) => {
+  res.type("html").send(`<!DOCTYPE html>
+<html>
+<head><title>AppLens API</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 520px; margin: 60px auto; padding: 0 20px; color: #111; }
+  h1 { color: #2563eb; }
+  a { color: #2563eb; }
+  code { background: #f3f4f6; padding: 2px 6px; border-radius: 4px; }
+</style>
+</head>
+<body>
+  <h1>AppLens API Server</h1>
+  <p>This is the <strong>backend API</strong> (port ${PORT}). It does not serve the app UI.</p>
+  <p>Open the AppLens app here instead:</p>
+  <p><a href="http://localhost:5173">http://localhost:5173</a></p>
+  <p>API status: <a href="/api/health">/api/health</a></p>
+</body>
+</html>`);
+});
+
+app.use((_req, res) => {
+  res.status(404).json({
+    error: "Not found",
+    hint: "Use http://localhost:5173 for the AppLens app. API routes start with /api/",
+  });
+});
+
+const server = app.listen(PORT, () => {
+  console.log(`AppLens API running on http://localhost:${PORT}`);
+  console.log(`Open the app at http://localhost:5173`);
+});
+
+server.on("error", (err) => {
+  if (err.code === "EADDRINUSE") {
+    console.error(
+      `Port ${PORT} is already in use. Stop the old API server, then run npm run dev again:\n` +
+        `  lsof -ti :${PORT} | xargs kill`,
+    );
+    process.exit(1);
+  }
+  throw err;
+});
