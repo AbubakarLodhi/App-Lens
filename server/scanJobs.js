@@ -83,6 +83,30 @@ export function failScanJob(jobId, error) {
   appendScanJobStep(jobId, `Automation failed: ${job.error}`);
 }
 
+export function setScanJobAwaitingLogin(jobId, awaiting = true) {
+  const job = jobs.get(jobId);
+  if (!job) return;
+  job.awaitingManualLogin = awaiting;
+  job.updatedAt = Date.now();
+}
+
+export function signalManualLoginComplete(jobId) {
+  const job = jobs.get(jobId);
+  if (!job) return false;
+  job.manualLoginContinue = true;
+  job.updatedAt = Date.now();
+  appendScanJobStep(jobId, "Continue signal received — checking login...");
+  return true;
+}
+
+export function consumeManualLoginContinue(jobId) {
+  const job = jobs.get(jobId);
+  if (!job?.manualLoginContinue) return false;
+  job.manualLoginContinue = false;
+  job.updatedAt = Date.now();
+  return true;
+}
+
 export function getScanJob(jobId) {
   const job = jobs.get(jobId);
   if (!job) return null;
@@ -93,5 +117,6 @@ export function getScanJob(jobId) {
     result: job.result,
     error: job.error,
     meta: job.meta,
+    awaitingManualLogin: !!job.awaitingManualLogin,
   };
 }

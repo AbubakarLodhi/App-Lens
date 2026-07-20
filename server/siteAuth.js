@@ -1,3 +1,13 @@
+import { detectAccessGate, isTurnstileSatisfied, waitForAccessGate } from "./accessGate.js";
+import {
+  connectToChrome,
+  launchDetachedChrome,
+} from "./puppeteerUtils.js";
+import {
+  consumeManualLoginContinue,
+  setScanJobAwaitingLogin,
+} from "./scanJobs.js";
+
 const DEFAULT_USERNAME_SELECTORS = [
   'input[type="email"]',
   'input[name="username"]',
@@ -37,12 +47,10 @@ const LOGIN_LINK_PATTERN = /log\s*in|sign\s*in|signin|sign-in/i;
 const SUBMIT_TEXT_PATTERN = /sign\s*in|log\s*in|^login$|submit|continue/i;
 
 export function isAuthEnabled(auth) {
-  return !!(
-    auth?.enabled &&
-    auth?.username &&
-    auth?.password &&
-    (auth?.loginUrl || auth?.targetUrl)
-  );
+  if (!auth?.enabled) return false;
+  if (!(auth?.loginUrl || auth?.targetUrl)) return false;
+  if (auth?.manualLogin) return true;
+  return !!(auth?.username && auth?.password);
 }
 
 export function isLoginPath(pathname) {
@@ -94,6 +102,8 @@ export function normalizeAuth(auth, targetUrl = "") {
     submitSelector: auth.submitSelector?.trim() || "",
     loginRole: (auth.loginRole || "user").toLowerCase(),
     targetUrl: resolvedTarget || rawTarget,
+    manualLogin: !!auth.manualLogin,
+    cfClearance: (auth.cfClearance ?? "").trim(),
   };
 }
 
@@ -236,7 +246,7 @@ async function waitForLoginOutcome(page, passwordSelectors, timeoutMs = 12000) {
   return { status: "pending" };
 }
 
-async function navigateAfterLogin(page, targetUrl, loginUrl, onStep) {
+async function navigateAfterLogin(page, targetUrl, loginUrl, onStep, accessGateOptions = {}) {
   const destination = resolvePostLoginTargetUrl(targetUrl, loginUrl) || targetUrl;
   let target;
   try {
@@ -278,6 +288,7 @@ async function navigateAfterLogin(page, targetUrl, loginUrl, onStep) {
   onStep?.(`Opening target page after login: ${target.href}`);
   await page.goto(target.href, { waitUntil: "domcontentloaded", timeout: 30000 });
   await page.waitForNetworkIdle({ idleTime: 500, timeout: 8000 }).catch(() => {});
+  await waitForAccessGate(page, accessGateOptions);
 
   const landedOnLogin = isLoginPath(new URL(page.url()).pathname);
   if (landedOnLogin) {
@@ -401,7 +412,7 @@ async function findLoginLink(page) {
   });
 }
 
-async function discoverLoginPage(page, startUrl) {
+async function discoverLoginPage(page, startUrl, accessGateOptions = {}) {
   let origin;
   try {
     origin = new URL(startUrl).origin;
@@ -416,6 +427,7 @@ async function discoverLoginPage(page, startUrl) {
   if (loginLink?.type === "link") {
     await page.goto(loginLink.href, { waitUntil: "domcontentloaded", timeout: 30000 });
     await page.waitForNetworkIdle({ idleTime: 400, timeout: 5000 }).catch(() => {});
+    await waitForAccessGate(page, accessGateOptions).catch(() => {});
     const found = await waitForVisiblePassword(page, 8000);
     if (found) return page.url();
   } else if (loginLink?.type === "button") {
@@ -429,6 +441,7 @@ async function discoverLoginPage(page, startUrl) {
     try {
       await page.goto(candidate, { waitUntil: "domcontentloaded", timeout: 20000 });
       await page.waitForNetworkIdle({ idleTime: 400, timeout: 5000 }).catch(() => {});
+      await waitForAccessGate(page, accessGateOptions).catch(() => {});
       const found = await waitForVisiblePassword(page, 5000);
       if (found) return candidate;
     } catch {
@@ -437,6 +450,372 @@ async function discoverLoginPage(page, startUrl) {
   }
 
   return null;
+}
+
+async function applyCloudflareCookie(page, loginUrl, cfClearance) {
+  const value = typeof cfClearance === "string" ? cfClearance.trim() : "";
+  if (!value) return false;
+
+  let hostname;
+  try {
+    hostname = new URL(loginUrl).hostname;
+  } catch {
+    return false;
+  }
+
+  const cookie = {
+    name: "cf_clearance",
+    value,
+    domain: hostname,
+    path: "/",
+    secure: true,
+    httpOnly: true,
+    sameSite: "None",
+  };
+
+  await page.setCookie(cookie);
+
+  const parts = hostname.split(".");
+  if (parts.length > 2) {
+    await page.setCookie({
+      ...cookie,
+      domain: `.${parts.slice(-2).join(".")}`,
+    }).catch(() => {});
+  }
+
+  return true;
+}
+
+async function isManualLoginComplete(page, loginUrl, targetUrl) {
+  return verifyPageLoggedIn(page, loginUrl, targetUrl);
+}
+
+async function verifyPageLoggedIn(page, loginPageUrl, targetUrl) {
+  const passwordMatch = await queryFirstVisible(page, DEFAULT_PASSWORD_SELECTORS);
+  if (passwordMatch) return false;
+
+  let current;
+  try {
+    current = new URL(page.url());
+  } catch {
+    return false;
+  }
+
+  if (isLoginPath(current.pathname)) return false;
+
+  const looksLikeLoginScreen = await page
+    .evaluate(() => {
+      const text = document.body?.innerText?.slice(0, 3000) ?? "";
+      const hasPassword = !!document.querySelector('input[type="password"]');
+      return hasPassword && /welcome back|sign in|log in/i.test(text);
+    })
+    .catch(() => false);
+  if (looksLikeLoginScreen) return false;
+
+  const normPath = (p) => p.replace(/\/+$/, "") || "/";
+
+  if (targetUrl) {
+    try {
+      const target = new URL(targetUrl);
+      if (
+        current.origin === target.origin &&
+        normPath(current.pathname) === normPath(target.pathname)
+      ) {
+        return true;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const cookies = await page.cookies();
+  const hasAuthCookie = cookies.some((cookie) =>
+    /token|session|auth|jwt|sid|connect|access|refresh|user|sb-|next-auth/i.test(cookie.name),
+  );
+  if (hasAuthCookie) return true;
+
+  const hasStoredAuth = await page
+    .evaluate(() => {
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i) ?? "";
+          if (/token|session|auth|jwt|user/i.test(key)) {
+            const val = localStorage.getItem(key);
+            if (val && val.length > 10) return true;
+          }
+        }
+      } catch {
+        // ignore
+      }
+      return false;
+    })
+    .catch(() => false);
+  if (hasStoredAuth) return true;
+
+  return !isLoginPath(current.pathname);
+}
+
+async function pickAuthPage(browser, targetUrl, loginPageUrl) {
+  const pages = await browser.pages();
+  const normPath = (p) => p.replace(/\/+$/, "") || "/";
+
+  if (targetUrl) {
+    try {
+      const target = new URL(targetUrl);
+      const match = pages.find((p) => {
+        try {
+          const u = new URL(p.url());
+          return (
+            u.origin === target.origin && normPath(u.pathname) === normPath(target.pathname)
+          );
+        } catch {
+          return false;
+        }
+      });
+      if (match) return match;
+    } catch {
+      // ignore
+    }
+  }
+
+  const nonLogin = pages.find((p) => {
+    const u = p.url();
+    if (!u || u.startsWith("chrome://") || u === "about:blank") return false;
+    try {
+      return !isLoginPath(new URL(u).pathname);
+    } catch {
+      return false;
+    }
+  });
+  if (nonLogin) return nonLogin;
+
+  return pages.find((p) => !p.url().startsWith("chrome://")) ?? pages[0];
+}
+
+async function findVerifiedAuthPage(browser, loginPageUrl, targetUrl) {
+  const pages = await browser.pages();
+  for (const candidate of pages) {
+    const u = candidate.url();
+    if (!u || u.startsWith("chrome://") || u === "about:blank") continue;
+    if (await verifyPageLoggedIn(candidate, loginPageUrl, targetUrl)) {
+      return candidate;
+    }
+  }
+  const fallback = await pickAuthPage(browser, targetUrl, loginPageUrl);
+  if (await verifyPageLoggedIn(fallback, loginPageUrl, targetUrl)) {
+    return fallback;
+  }
+  return null;
+}
+
+/** Login page to open in Chrome — never the post-login dashboard URL. */
+function resolveAuthLoginPageUrl(config) {
+  const targetHref = config.targetUrl || config.loginUrl || "";
+  const rawLogin = (config.loginUrl || "").trim();
+  try {
+    const target = new URL(targetHref);
+    if (!rawLogin) {
+      return new URL("/login", target.origin).href;
+    }
+    const login = new URL(rawLogin, target.origin);
+    const norm = (p) => p.replace(/\/+$/, "") || "/";
+    const sameAsTarget = login.origin === target.origin && norm(login.pathname) === norm(target.pathname);
+    if (sameAsTarget || (!isLoginPath(login.pathname) && !isLoginPath(target.pathname))) {
+      return new URL("/login", target.origin).href;
+    }
+    return login.href;
+  } catch {
+    return rawLogin || targetHref;
+  }
+}
+
+async function pageHasTurnstileWidget(page) {
+  return page.evaluate(() =>
+    !!document.querySelector('.cf-turnstile, #cf-turnstile, iframe[src*="turnstile"]'),
+  );
+}
+
+async function waitForManualSessionDetached(options = {}) {
+  const {
+    port: _port,
+    onStep,
+    shouldCancel,
+    jobId = null,
+    timeoutMs = 900000,
+  } = options;
+
+  if (jobId) setScanJobAwaitingLogin(jobId, true);
+
+  onStep?.(
+    "Sign in in Chrome (Turnstile → email → password → Sign in). Click “Continue scan” in AppLens ONLY after you see the dashboard — not before.",
+  );
+
+  const start = Date.now();
+
+  try {
+    while (Date.now() - start < timeoutMs) {
+      if (shouldCancel?.()) throw new Error("Scan cancelled by user.");
+
+      if (jobId && consumeManualLoginContinue(jobId)) {
+        return;
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+
+    throw new Error(
+      "Manual sign-in timed out. Sign in in Chrome, then click Continue scan in AppLens.",
+    );
+  } finally {
+    if (jobId) setScanJobAwaitingLogin(jobId, false);
+  }
+}
+
+/**
+ * Open a normal Chrome window (no Puppeteer during login), wait for sign-in, then connect.
+ * Avoids Cloudflare bot detection on Turnstile login pages.
+ */
+export async function openBrowserForAuth(auth, options = {}) {
+  const { onStep, shouldCancel, jobId = null } = options;
+  const log = (message) => onStep?.(message);
+
+  const config = normalizeAuth(auth, auth?.targetUrl || "");
+  if (!isAuthEnabled(config)) {
+    throw new Error("Site authentication is not configured.");
+  }
+
+  let loginPageUrl;
+  try {
+    loginPageUrl = resolveAuthLoginPageUrl(config);
+  } catch {
+    throw new Error("Invalid login URL.");
+  }
+
+  const targetUrl = config.targetUrl || loginPageUrl;
+  log(`Opening Chrome login page: ${loginPageUrl}`);
+
+  const { port } = await launchDetachedChrome(loginPageUrl);
+  log(
+    "Normal Chrome opened — complete Turnstile, sign in, then click “Continue scan” in AppLens when you reach the dashboard.",
+  );
+
+  const deadline = Date.now() + 900000;
+  let browser;
+  let page;
+
+  while (Date.now() < deadline) {
+    if (shouldCancel?.()) throw new Error("Scan cancelled by user.");
+
+    await waitForManualSessionDetached({
+      port,
+      onStep: log,
+      shouldCancel,
+      jobId,
+      timeoutMs: Math.max(deadline - Date.now(), 60000),
+    });
+
+    browser = await connectToChrome(port);
+    browser._applensDebugPort = port;
+
+    page = await findVerifiedAuthPage(browser, loginPageUrl, targetUrl);
+    const verified = !!page;
+
+    if (verified) break;
+
+    const tabs = await browser.pages();
+    const tabUrls = tabs.map((p) => p.url()).filter(Boolean).join(", ") || "(none)";
+    log(
+      `Login check failed — Chrome tabs: ${tabUrls}. Open the dashboard tab, then click “Continue scan” again.`,
+    );
+    await browser.disconnect().catch(() => {});
+    browser = null;
+  }
+
+  if (!browser || !page) {
+    throw new Error("Manual sign-in timed out. Sign in in Chrome, then click Continue scan.");
+  }
+
+  if (targetUrl) {
+    try {
+      const target = new URL(targetUrl);
+      const current = new URL(page.url());
+      if (target.origin !== current.origin || target.pathname !== current.pathname) {
+        log(`Opening target page: ${target.href}`);
+        await page.goto(target.href, { waitUntil: "domcontentloaded", timeout: 30000 });
+        await page.waitForNetworkIdle({ idleTime: 500, timeout: 8000 }).catch(() => {});
+        if (!(await verifyPageLoggedIn(page, loginPageUrl, targetUrl))) {
+          throw new Error(
+            "Could not verify login on the target page. Sign in in Chrome and try again.",
+          );
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("Could not verify")) throw err;
+      // stay on current page
+    }
+  }
+
+  const title = await page.title().catch(() => "");
+  log(`Login verified — ${title || page.url()}`);
+  return { browser, page, finalUrl: page.url(), title };
+}
+
+async function waitForManualSession(page, options = {}) {
+  const {
+    loginUrl,
+    targetUrl,
+    onStep,
+    shouldCancel,
+    jobId = null,
+    timeoutMs = 900000,
+  } = options;
+
+  if (jobId) setScanJobAwaitingLogin(jobId, true);
+
+  onStep?.(
+    "Manual sign-in: AppLens will not touch the page while you sign in. In Chrome — wait for Turnstile Success, enter email/password, click Sign in. Then click “Continue scan” in AppLens.",
+  );
+
+  let failureHinted = false;
+  let turnstileReadyHinted = false;
+  const start = Date.now();
+
+  try {
+    while (Date.now() - start < timeoutMs) {
+      if (shouldCancel?.()) throw new Error("Scan cancelled by user.");
+
+      // Do not call bringToFront() or any DOM automation here — it steals focus while typing.
+
+      const gate = await detectAccessGate(page);
+      if (gate.failed && !failureHinted) {
+        failureHinted = true;
+        onStep?.(
+          "Cloudflare error in Chrome — refresh the page (Cmd+R), wait for Turnstile Success, then sign in. AppLens will keep waiting.",
+        );
+      }
+
+      if (!turnstileReadyHinted && (await isTurnstileSatisfied(page))) {
+        turnstileReadyHinted = true;
+        onStep?.("Turnstile OK — you can enter email and password now.");
+      }
+
+      if (jobId && consumeManualLoginContinue(jobId)) {
+        if (await verifyPageLoggedIn(page, loginUrl, targetUrl)) {
+          onStep?.(`Signed in — continuing at ${page.url()}`);
+          return page.url();
+        }
+        onStep?.("Not signed in yet — finish login in Chrome, then click “Continue scan” again.");
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+    }
+
+    throw new Error(
+      "Manual sign-in timed out. Finish signing in in Chrome, then click Continue scan in AppLens.",
+    );
+  } finally {
+    if (jobId) setScanJobAwaitingLogin(jobId, false);
+  }
 }
 
 async function findSubmitButton(page, submitSelectors) {
@@ -469,7 +848,8 @@ async function findSubmitButton(page, submitSelectors) {
 }
 
 export async function performLogin(page, auth, options = {}) {
-  const { navigateToTarget = false, onStep } = options;
+  const { navigateToTarget = false, onStep, liveScan = false, shouldCancel, jobId = null } = options;
+  const accessGateOptions = { liveScan, onStep, shouldCancel, allowManual: liveScan };
   const steps = [];
   const log = (message) => {
     steps.push(message);
@@ -488,12 +868,63 @@ export async function performLogin(page, auth, options = {}) {
     throw new Error("Invalid login URL.");
   }
 
-  await page.setViewport({ width: 1280, height: 900 });
   log(`Opening login page: ${loginUrl}`);
+
+  if (config.cfClearance) {
+    const applied = await applyCloudflareCookie(page, loginUrl, config.cfClearance);
+    if (applied) log("Applied Cloudflare cookie from project settings.");
+  }
+
   await page.goto(loginUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
   await page.waitForNetworkIdle({ idleTime: 500, timeout: 8000 }).catch(() => {});
+
+  const gate = await detectAccessGate(page);
+  const turnstileOnPage = await pageHasTurnstileWidget(page);
+  // Turnstile login pages: never auto-type — it races with the user and causes failures.
+  const useManualLogin = config.manualLogin || gate.blocked || turnstileOnPage;
+
+  if (useManualLogin) {
+    if (config.manualLogin) {
+      log("Manual sign-in enabled — AppLens will wait while you sign in.");
+    } else if (turnstileOnPage) {
+      log("Cloudflare Turnstile on login page — sign in manually in Chrome.");
+    } else {
+      log("Cloudflare detected — switching to manual sign-in.");
+    }
+    await waitForManualSession(page, {
+      loginUrl,
+      targetUrl: config.targetUrl,
+      onStep: log,
+      shouldCancel,
+      jobId,
+    });
+  } else {
+    await waitForAccessGate(page, accessGateOptions).catch(() => {});
+  }
+
   if (page.url() !== loginUrl) {
     log(`Redirected to: ${page.url()}`);
+  }
+
+  if (useManualLogin) {
+    let finalUrl = page.url();
+    if (navigateToTarget && config.targetUrl) {
+      try {
+        const target = new URL(config.targetUrl);
+        const current = new URL(finalUrl);
+        if (target.pathname !== current.pathname || target.origin !== current.origin) {
+          log(`Opening target page after login: ${target.href}`);
+          await page.goto(target.href, { waitUntil: "domcontentloaded", timeout: 30000 });
+          await page.waitForNetworkIdle({ idleTime: 500, timeout: 8000 }).catch(() => {});
+          finalUrl = page.url();
+        }
+      } catch {
+        finalUrl = page.url();
+      }
+    }
+    const title = await page.title().catch(() => "");
+    log(`Login complete — ${title || finalUrl}`);
+    return { success: true, finalUrl, title, steps };
   }
 
   const usernameSelectors = config.usernameSelector
@@ -510,7 +941,7 @@ export async function performLogin(page, auth, options = {}) {
 
   if (!passwordMatch) {
     log("Password field not on this page — searching for login screen...");
-    const discoveredUrl = await discoverLoginPage(page, loginUrl);
+    const discoveredUrl = await discoverLoginPage(page, loginUrl, accessGateOptions);
     if (!discoveredUrl) {
       throw new Error(
         "Password field not found. AppLens checked the page, Login links, and common paths like /login. Add a Login URL or custom password selector in Project settings.",
@@ -568,10 +999,11 @@ export async function performLogin(page, auth, options = {}) {
     log(`Using submit control (${submitMatch.selector})`);
   }
   await submitLoginForm(page, submitMatch, passwordMatch, loginUrl, passwordSelectors, log);
+  await waitForAccessGate(page, accessGateOptions);
 
   let finalUrl = page.url();
   if (navigateToTarget && config.targetUrl) {
-    finalUrl = await navigateAfterLogin(page, config.targetUrl, loginUrl, log);
+    finalUrl = await navigateAfterLogin(page, config.targetUrl, loginUrl, log, accessGateOptions);
   }
 
   const title = await page.title().catch(() => "");
@@ -580,21 +1012,21 @@ export async function performLogin(page, auth, options = {}) {
 }
 
 export async function testSiteLogin(auth, targetUrl = "") {
-  const { launchBrowser } = await import("./puppeteerUtils.js");
-  const browser = await launchBrowser();
   const steps = [];
   const log = (message) => steps.push(message);
+  let browser;
   try {
-    const page = await browser.newPage();
-    const result = await performLogin(
-      page,
+    const session = await openBrowserForAuth(
       { ...auth, targetUrl: targetUrl || auth?.targetUrl || auth?.loginUrl },
-      {
-        navigateToTarget: true,
-        onStep: log,
-      },
+      { onStep: log },
     );
-    return { ...result, steps };
+    browser = session.browser;
+    return {
+      success: true,
+      finalUrl: session.finalUrl,
+      title: session.title,
+      steps,
+    };
   } catch (err) {
     return {
       success: false,
@@ -602,7 +1034,7 @@ export async function testSiteLogin(auth, targetUrl = "") {
       steps,
     };
   } finally {
-    await browser.close();
+    if (browser) await browser.close().catch(() => {});
   }
 }
 
@@ -613,13 +1045,10 @@ export async function getCookieHeader(page) {
 }
 
 export async function loginAndGetCookieHeader(auth) {
-  const { launchBrowser } = await import("./puppeteerUtils.js");
-  const browser = await launchBrowser();
+  const session = await openBrowserForAuth(auth, { navigateToTarget: false });
   try {
-    const page = await browser.newPage();
-    await performLogin(page, auth, { navigateToTarget: false });
-    return getCookieHeader(page);
+    return getCookieHeader(session.page);
   } finally {
-    await browser.close();
+    await session.browser.close().catch(() => {});
   }
 }

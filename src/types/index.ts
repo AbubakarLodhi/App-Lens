@@ -34,6 +34,10 @@ export interface ProjectSiteAuth {
   usernameSelector: string;
   passwordSelector: string;
   submitSelector: string;
+  /** Sign in yourself in Chrome (recommended when Cloudflare blocks automation). */
+  manualLogin?: boolean;
+  /** cf_clearance cookie copied from your normal browser after passing Cloudflare. */
+  cfClearance?: string;
 }
 
 export interface LiveScanStep {
@@ -68,6 +72,8 @@ export const EMPTY_PROJECT_SITE_AUTH: ProjectSiteAuth = {
   usernameSelector: "",
   passwordSelector: "",
   submitSelector: "",
+  manualLogin: false,
+  cfClearance: "",
 };
 
 export interface TestCase {
@@ -177,6 +183,7 @@ export interface ReportTestCase {
   component: string;
   title: string;
   description: string;
+  preconditions: string;
   steps: string;
   expectedResult: string;
   priority: TestPriority;
@@ -354,6 +361,8 @@ export interface ScanState {
   error: string | null;
   liveScan?: boolean;
   liveSteps?: LiveScanStep[];
+  activeJobId?: string | null;
+  awaitingManualLogin?: boolean;
 }
 
 export const TEST_SUITE_LABELS: Record<TestSuite, string> = {
@@ -384,3 +393,11 @@ export const PRIORITY_LABELS: Record<TestPriority, string> = {
   medium: "Medium",
   low: "Low",
 };
+
+/** Preserve natural execution flow — no smoke/sanity/regression grouping. */
+export function sortTestCasesByFlow<T extends { createdAt?: string }>(cases: T[]): T[] {
+  return [...cases].sort((a, b) => {
+    if (!a.createdAt || !b.createdAt) return 0;
+    return a.createdAt.localeCompare(b.createdAt);
+  });
+}

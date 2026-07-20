@@ -6,6 +6,7 @@ import {
   failScanJob,
   getScanJob,
   isScanJobCancelled,
+  signalManualLoginComplete,
 } from "../scanJobs.js";
 import { crawlSiteFromUrl } from "../siteCrawl.js";
 import { testSiteLogin } from "../siteAuth.js";
@@ -24,6 +25,18 @@ router.get("/scan-job/:jobId", (req, res) => {
     return res.status(404).json({ error: "Scan job not found." });
   }
   res.json(job);
+});
+
+router.post("/continue-manual-login/:jobId", (req, res) => {
+  const job = getScanJob(req.params.jobId);
+  if (!job) {
+    return res.status(404).json({ error: "Scan job not found." });
+  }
+  if (job.status !== "running") {
+    return res.status(400).json({ error: "Scan is not waiting for login." });
+  }
+  signalManualLoginComplete(req.params.jobId);
+  res.json({ ok: true });
 });
 
 router.post("/cancel-scan-job/:jobId", (req, res) => {
@@ -91,7 +104,10 @@ router.post("/test-site-login", async (req, res) => {
     return res.status(400).json({ error: "Invalid URL." });
   }
 
-  if (!auth?.enabled || !auth?.username || !auth?.password) {
+  if (!auth?.enabled) {
+    return res.status(400).json({ error: "Site login credentials are not configured." });
+  }
+  if (!auth?.manualLogin && (!auth?.username || !auth?.password)) {
     return res.status(400).json({ error: "Site login credentials are not configured." });
   }
 

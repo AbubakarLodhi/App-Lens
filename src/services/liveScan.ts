@@ -7,6 +7,7 @@ export interface ScanJobSnapshot {
   steps: LiveScanStep[];
   result?: unknown;
   error?: string | null;
+  awaitingManualLogin?: boolean;
 }
 
 declare global {
@@ -14,6 +15,16 @@ declare global {
     applens?: {
       focusApp?: () => Promise<void>;
     };
+  }
+}
+
+export async function continueManualLoginRemote(jobId: string): Promise<void> {
+  const res = await fetch(`/api/continue-manual-login/${encodeURIComponent(jobId)}`, {
+    method: "POST",
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || "Could not continue scan.");
   }
 }
 
@@ -35,7 +46,11 @@ export async function cancelScanJobRemote(jobId: string): Promise<void> {
 export async function waitForScanJob(
   jobId: string,
   onSteps?: (steps: LiveScanStep[]) => void,
-  options?: { signal?: AbortSignal; pollMs?: number },
+  options?: {
+    signal?: AbortSignal;
+    pollMs?: number;
+    onJobUpdate?: (job: ScanJobSnapshot) => void;
+  },
 ): Promise<ScanJobSnapshot> {
   const pollMs = options?.pollMs ?? 450;
   const signal = options?.signal;
@@ -45,6 +60,7 @@ export async function waitForScanJob(
 
     const job = await fetchScanJob(jobId, signal);
     onSteps?.(job.steps);
+    options?.onJobUpdate?.(job);
 
     if (job.status === "complete") return job;
     if (job.status === "cancelled") {

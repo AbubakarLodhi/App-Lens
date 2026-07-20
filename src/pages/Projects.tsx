@@ -87,8 +87,8 @@ export default function Projects() {
       alert("Enable “Target site requires login” first.");
       return;
     }
-    if (!authToTest.username.trim() || !authToTest.password) {
-      alert("Enter username and password before verifying login.");
+    if (!authToTest.manualLogin && (!authToTest.username.trim() || !authToTest.password)) {
+      alert("Enter username and password before verifying login, or enable Manual sign-in for Cloudflare sites.");
       return;
     }
     if (!targetUrl) {
@@ -129,17 +129,19 @@ export default function Projects() {
       ...siteAuth,
       loginUrl: siteAuth.loginUrl.trim() || form.baseUrl.trim(),
       loginRole: siteAuth.loginRole || "user",
+      manualLogin: !!siteAuth.manualLogin,
+      cfClearance: siteAuth.cfClearance?.trim() || "",
       password:
         siteAuth.password ||
         (editingId ? existingProject?.siteAuth?.password ?? "" : ""),
     };
 
-    if (siteAuth.enabled && !authToSave.username.trim()) {
+    if (siteAuth.enabled && !authToSave.manualLogin && !authToSave.username.trim()) {
       alert("Enter the site username or email for authenticated scans.");
       return;
     }
 
-    if (siteAuth.enabled && !authToSave.password) {
+    if (siteAuth.enabled && !authToSave.manualLogin && !authToSave.password) {
       alert("Enter the site password for authenticated scans.");
       return;
     }
@@ -412,6 +414,32 @@ export default function Projects() {
                         <option value="expert">Expert</option>
                         <option value="publisher">Publisher</option>
                       </select>
+                    </label>
+                    <label className="auth-toggle full-width">
+                      <input
+                        type="checkbox"
+                        checked={!!siteAuth.manualLogin}
+                        onChange={(e) => setSiteAuth({ ...siteAuth, manualLogin: e.target.checked })}
+                      />
+                      <span>
+                        <strong>Manual sign-in (Cloudflare sites)</strong>
+                        <small>
+                          You sign in yourself in Chrome — AppLens will not type credentials. Use when Cloudflare keeps failing.
+                        </small>
+                      </span>
+                    </label>
+                    <label className="full-width">
+                      Cloudflare cookie (optional)
+                      <input
+                        value={siteAuth.cfClearance ?? ""}
+                        onChange={(e) => setSiteAuth({ ...siteAuth, cfClearance: e.target.value })}
+                        placeholder="Paste cf_clearance value from your normal Chrome"
+                        autoComplete="off"
+                      />
+                      <span className="hint">
+                        Optional — only for full-page Cloudflare blocks. Sites like Aiyubot use Turnstile on the login
+                        form (no cf_clearance cookie). For those, enable Manual sign-in instead.
+                      </span>
                     </label>
                     <label className="full-width">
                       Username selector (optional)

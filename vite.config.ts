@@ -101,6 +101,35 @@ function applensHeadlessProxy(): Plugin {
           return;
         }
 
+        if (path.startsWith("/api/continue-manual-login/") && req.method === "POST") {
+          try {
+            const jobId = path.slice("/api/continue-manual-login/".length).replace(/\/$/, "");
+            const { signalManualLoginComplete, getScanJob } = await import("./server/scanJobs.js");
+            const job = getScanJob(jobId);
+            if (!job) {
+              res.statusCode = 404;
+              res.end(JSON.stringify({ error: "Scan job not found." }));
+              return;
+            }
+            if (job.status !== "running") {
+              res.statusCode = 400;
+              res.end(JSON.stringify({ error: "Scan is not waiting for login." }));
+              return;
+            }
+            signalManualLoginComplete(jobId);
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify({ ok: true }));
+          } catch (err) {
+            res.statusCode = 500;
+            res.end(
+              JSON.stringify({
+                error: err instanceof Error ? err.message : "Continue login failed.",
+              }),
+            );
+          }
+          return;
+        }
+
         if (path.startsWith("/api/cancel-scan-job/") && req.method === "POST") {
           try {
             const jobId = path.slice("/api/cancel-scan-job/".length);
@@ -354,6 +383,7 @@ export default defineConfig({
       "/api/test-site-login": { target: "http://localhost:3001", changeOrigin: true },
       "/api/crawl-site": { target: "http://localhost:3001", changeOrigin: true },
       "/api/cancel-scan-job": { target: "http://localhost:3001", changeOrigin: true },
+      "/api/continue-manual-login": { target: "http://localhost:3001", changeOrigin: true },
       "/api/scan-job": { target: "http://localhost:3001", changeOrigin: true },
     },
   },

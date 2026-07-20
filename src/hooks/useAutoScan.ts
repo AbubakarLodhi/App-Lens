@@ -65,17 +65,21 @@ export function useAutoScan() {
       const signal = abortRef.current.signal;
       const resolved = resolveTargetUrl(scanUrl);
       const liveScan = isProjectLiveScan(activeProject);
+      const authEnabled = !!getProjectSiteAuth(activeProject).enabled;
 
       setScanState({
         phase: "loading",
         progress: 0,
-        message: liveScan
-          ? "Starting live scan — Chrome will open shortly..."
-          : "Starting full website automation...",
+        message:
+          liveScan || authEnabled
+            ? "Starting scan — Chrome will open for sign-in. AppLens will wait while you log in."
+            : "Starting full website automation...",
         result: null,
         error: null,
-        liveScan,
+        liveScan: liveScan || authEnabled,
         liveSteps: [],
+        activeJobId: null,
+        awaitingManualLogin: false,
       });
 
       try {
@@ -101,6 +105,7 @@ export function useAutoScan() {
             signal,
             onJobStarted: (jobId) => {
               activeJobIdRef.current = jobId;
+              setScanState((prev) => ({ ...prev, activeJobId: jobId }));
             },
             onLiveSteps: (steps) => {
               if (signal.aborted) return;
@@ -108,6 +113,14 @@ export function useAutoScan() {
                 ...prev,
                 liveSteps: steps,
                 message: steps[steps.length - 1]?.message ?? prev.message,
+              }));
+            },
+            onScanJobUpdate: (job) => {
+              if (signal.aborted) return;
+              setScanState((prev) => ({
+                ...prev,
+                awaitingManualLogin: !!job.awaitingManualLogin,
+                liveSteps: job.steps,
               }));
             },
           },

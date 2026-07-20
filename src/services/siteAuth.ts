@@ -54,12 +54,10 @@ export function isSiteAuthEnabled(
   auth: ProjectSiteAuth | null | undefined,
   targetUrl?: string,
 ): boolean {
-  return !!(
-    auth?.enabled &&
-    auth.username.trim() &&
-    auth.password &&
-    resolveLoginUrl(auth, targetUrl)
-  );
+  if (!auth?.enabled) return false;
+  if (!resolveLoginUrl(auth, targetUrl)) return false;
+  if (auth.manualLogin) return true;
+  return !!(auth.username.trim() && auth.password);
 }
 
 export function authPayload(
@@ -76,6 +74,8 @@ export function authPayload(
     passwordSelector: auth!.passwordSelector.trim(),
     submitSelector: auth!.submitSelector.trim(),
     loginRole: auth!.loginRole || "user",
+    manualLogin: !!auth!.manualLogin,
+    cfClearance: auth!.cfClearance?.trim() || "",
   };
 }
 

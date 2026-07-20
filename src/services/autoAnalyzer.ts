@@ -53,6 +53,7 @@ export async function runAutoAnalysis(
     signal?: AbortSignal;
     onLiveSteps?: (steps: LiveScanStep[]) => void;
     onJobStarted?: (jobId: string) => void;
+    onScanJobUpdate?: (job: import("./liveScan").ScanJobSnapshot) => void;
   },
 ): Promise<PageAnalysis> {
   const url = resolveTargetUrl(rawUrl);
@@ -89,6 +90,7 @@ export async function runAutoAnalysis(
     signal: options?.signal,
     onLiveSteps: options?.onLiveSteps,
     onJobStarted: options?.onJobStarted,
+    onScanJobUpdate: options?.onScanJobUpdate,
     onProgress: (message) => onProgress?.("crawl", 15, message),
   });
 

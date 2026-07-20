@@ -1,21 +1,42 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import AccessibilityHref from "./AccessibilityHref";
 import IssuesReport from "./IssuesReport";
 import TestCasesReportTable from "./TestCasesReportTable";
+import TestCasesFlowTable from "./TestCasesFlowTable";
 import { useApp } from "../context/AppContext";
 import { explainBrokenLink, isBrokenLink } from "../services/linkChecker";
 import { filterTestCasesForTargetUrl } from "../services/testCaseGenerator";
 import { exportTestCasesToExcel } from "../services/excelService";
+import { continueManualLoginRemote } from "../services/liveScan";
 import { useTestRerun } from "../hooks/useTestRerun";
 import { rgbToHex } from "../services/uiInspector";
-import { TEST_SUITE_LABELS, TEST_TYPE_LABELS } from "../types";
 
 export default function ScanResults() {
   const { scanState, lastAnalysis, testCases, activeProject } = useApp();
   const { running, rerunFailed, rerunSkipped, rerunAll, rerunOne, failedCount, skippedCount, canRerun } =
     useTestRerun();
   const liveStepsRef = useRef<HTMLOListElement>(null);
+  const [continueBusy, setContinueBusy] = useState(false);
+  const [continueError, setContinueError] = useState<string | null>(null);
+
+  const showLivePanel =
+    !!scanState.liveScan ||
+    !!scanState.awaitingManualLogin ||
+    (scanState.liveSteps?.length ?? 0) > 0;
+
+  const handleContinueLogin = async () => {
+    if (!scanState.activeJobId) return;
+    setContinueBusy(true);
+    setContinueError(null);
+    try {
+      await continueManualLoginRemote(scanState.activeJobId);
+    } catch (err) {
+      setContinueError(err instanceof Error ? err.message : "Could not continue scan.");
+    } finally {
+      setContinueBusy(false);
+    }
+  };
 
   useEffect(() => {
     const list = liveStepsRef.current;
@@ -48,15 +69,43 @@ export default function ScanResults() {
   if (scanState.phase !== "idle" && scanState.phase !== "done" && !lastAnalysis) {
     return (
       <div className="scan-results scan-empty">
-        <h2>{scanState.liveScan ? "Live Automation in Chrome..." : "Automating Website..."}</h2>
+        <h2>
+          {scanState.awaitingManualLogin
+            ? "Sign in via Chrome..."
+            : scanState.liveScan
+              ? "Live Automation in Chrome..."
+              : "Automating Website..."}
+        </h2>
         <p>{scanState.message}</p>
         <div className="scan-progress-track" style={{ marginTop: 16 }}>
           <div className="scan-progress-fill" style={{ width: `${scanState.progress}%` }} />
         </div>
-        {scanState.liveScan && (
+        {showLivePanel && (
           <div className="live-scan-panel">
-            <strong>Live steps</strong>
-            <p className="hint">A Chrome window is running the scan. Steps appear here in real time.</p>
+            <strong>{scanState.awaitingManualLogin ? "Sign in required" : "Live steps"}</strong>
+            {scanState.awaitingManualLogin ? (
+              <p className="hint">
+                Sign in in Chrome first (Turnstile → email → password → Sign in). Click{" "}
+                <strong>Continue scan</strong> only after you see the dashboard — not before.
+              </p>
+            ) : (
+              <p className="hint">A Chrome window is running the scan. Steps appear here in real time.</p>
+            )}
+            {scanState.awaitingManualLogin && scanState.activeJobId && (
+              <div style={{ marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={continueBusy}
+                  onClick={() => void handleContinueLogin()}
+                >
+                  {continueBusy ? "Checking login..." : "Continue scan (I'm signed in)"}
+                </button>
+                {continueError && (
+                  <p className="hint" style={{ color: "var(--danger, #c00)" }}>{continueError}</p>
+                )}
+              </div>
+            )}
             {(scanState.liveSteps?.length ?? 0) > 0 ? (
               <ol className="live-scan-steps" ref={liveStepsRef}>
                 {scanState.liveSteps!.map((step, index) => (
@@ -547,27 +596,7 @@ export default function ScanResults() {
             <h3>Auto-Generated Test Cases ({autoCases.length})</h3>
             <Link to="/test-cases">View all →</Link>
           </div>
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>ID</th><th>Suite</th><th>Type</th><th>Module</th><th>Title</th><th>Priority</th>
-                </tr>
-              </thead>
-              <tbody>
-                {autoCases.slice(0, 15).map((tc) => (
-                  <tr key={tc.id}>
-                    <td><code>{tc.testId}</code></td>
-                    <td><span className={`badge badge-${tc.suite}`}>{TEST_SUITE_LABELS[tc.suite]}</span></td>
-                    <td>{TEST_TYPE_LABELS[tc.type]}</td>
-                    <td>{tc.module}</td>
-                    <td>{tc.title}</td>
-                    <td>{tc.priority}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <TestCasesFlowTable cases={autoCases.slice(0, 15)} emptyMessage="No test cases yet." />
         </section>
       </div>
     </div>

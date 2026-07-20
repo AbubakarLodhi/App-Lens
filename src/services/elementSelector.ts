@@ -255,3 +255,17 @@ export function formatElementSteps(
   followUp.forEach((step, index) => lines.push(`${index + 4}. ${step}`));
   return lines.join("\n");
 }
+
+/** Scroll-band height — matches automation: scan a viewport band, scroll down, repeat. */
+export const VERTICAL_FLOW_BAND_PX = 720;
+
+/** Top-to-bottom page flow: viewport band → scroll down → next band (then left-to-right within a row). */
+export function sortElementsByVerticalFlow(elements: UIElementInfo[]): UIElementInfo[] {
+  return [...elements].sort((a, b) => {
+    const bandA = Math.floor(a.y / VERTICAL_FLOW_BAND_PX);
+    const bandB = Math.floor(b.y / VERTICAL_FLOW_BAND_PX);
+    if (bandA !== bandB) return bandA - bandB;
+    if (Math.abs(a.y - b.y) > 16) return a.y - b.y;
+    return a.x - b.x;
+  });
+}

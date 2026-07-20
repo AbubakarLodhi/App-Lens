@@ -80,6 +80,7 @@ export async function crawlSiteRemote(
     onLiveSteps?: (steps: LiveScanStep[]) => void;
     onProgress?: (message: string) => void;
     onJobStarted?: (jobId: string) => void;
+    onScanJobUpdate?: (job: import("./liveScan").ScanJobSnapshot) => void;
   },
 ): Promise<SiteCrawlResult> {
   const url = resolveTargetUrl(rawUrl);
@@ -105,7 +106,10 @@ export async function crawlSiteRemote(
 
   options?.onJobStarted?.(started.jobId);
 
-  const job = await waitForScanJob(started.jobId, options?.onLiveSteps, { signal });
+  const job = await waitForScanJob(started.jobId, options?.onLiveSteps, {
+    signal,
+    onJobUpdate: options?.onScanJobUpdate,
+  });
   options?.onProgress?.(`Crawled ${(job.result as SiteCrawlResult)?.pagesScanned ?? 0} page(s)`);
   return job.result as SiteCrawlResult;
 }

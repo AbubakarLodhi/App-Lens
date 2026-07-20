@@ -204,17 +204,31 @@ async function restorePage(page, pageUrl, consolePush) {
 
 /**
  * Press each safe button on the page and record destinations.
+ * Buttons are explored top-to-bottom (vertical scroll flow).
  * @param {import('puppeteer').Page} page
  * @param {string} pageUrl
- * @param {Array<{ selector: string, text?: string, tag?: string }>} candidates
+ * @param {Array<{ selector: string, text?: string, tag?: string, x?: number, y?: number }>} candidates
  * @param {{ log?: (msg: string) => void, shouldCancel?: () => boolean, onConsole?: (url: string, level: string, message: string) => void, consolePush?: Function, liveScan?: boolean }} options
  */
+function sortByVerticalFlow(elements) {
+  const BAND = 720;
+  return [...elements].sort((a, b) => {
+    const ay = a.y ?? 0;
+    const by = b.y ?? 0;
+    const bandA = Math.floor(ay / BAND);
+    const bandB = Math.floor(by / BAND);
+    if (bandA !== bandB) return bandA - bandB;
+    if (Math.abs(ay - by) > 16) return ay - by;
+    return (a.x ?? 0) - (b.x ?? 0);
+  });
+}
+
 export async function explorePageButtons(page, pageUrl, candidates, options = {}) {
   const { log, shouldCancel, onConsole, consolePush, liveScan = false } = options;
   const results = [];
   const seenSelectors = new Set();
 
-  const buttons = candidates.filter(isSafeScanButton).slice(0, MAX_BUTTONS_PER_PAGE);
+  const buttons = sortByVerticalFlow(candidates.filter(isSafeScanButton)).slice(0, MAX_BUTTONS_PER_PAGE);
 
   if (buttons.length === 0) {
     log?.(`No safe buttons to explore on ${pageUrl}`);

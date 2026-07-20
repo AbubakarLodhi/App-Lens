@@ -1,7 +1,8 @@
 import { randomUUID } from "crypto";
-import { launchBrowser } from "./puppeteerUtils.js";
+import { launchBrowser, newPreparedPage } from "./puppeteerUtils.js";
 import { autoScrollPage } from "./pageScroll.js";
-import { isAuthEnabled, performLogin } from "./siteAuth.js";
+import { waitForAccessGate } from "./accessGate.js";
+import { isAuthEnabled, openBrowserForAuth, performLogin } from "./siteAuth.js";
 
 export const SCAN_RENDER_WAIT_MS = 5000;
 
@@ -275,17 +276,29 @@ export function createConsoleCollector() {
   return { consoleEntries, push };
 }
 
-export async function gotoPage(page, url, push) {
+export async function gotoPage(page, url, push, options = {}) {
+  const { liveScan = false, onStep, shouldCancel } = options;
+  let response = null;
   try {
-    return await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
+    response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
   } catch {
     try {
-      return await page.goto(url, { waitUntil: "load", timeout: 30000 });
+      response = await page.goto(url, { waitUntil: "load", timeout: 30000 });
     } catch (err) {
       push(toConsoleEntry(url, "error", `Navigation error: ${err.message}`, "page"));
       return null;
     }
   }
+
+  try {
+    await waitForAccessGate(page, { liveScan, onStep, shouldCancel, allowManual: liveScan });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Human verification required.";
+    push(toConsoleEntry(url, "warn", message, "page"));
+    throw err;
+  }
+
+  return response;
 }
 
 export async function snapshotOpenPage(page, url, waitMs, push, response = null, options = {}) {
@@ -355,8 +368,21 @@ export async function snapshotOpenPage(page, url, waitMs, push, response = null,
     page.content().catch(() => ""),
   ]);
 
+  const sortedElements = Array.isArray(elements)
+    ? [...elements].sort((a, b) => {
+        const BAND = 720;
+        const ay = a.y ?? 0;
+        const by = b.y ?? 0;
+        const bandA = Math.floor(ay / BAND);
+        const bandB = Math.floor(by / BAND);
+        if (bandA !== bandB) return bandA - bandB;
+        if (Math.abs(ay - by) > 16) return ay - by;
+        return (a.x ?? 0) - (b.x ?? 0);
+      })
+    : [];
+
   return {
-    elements: Array.isArray(elements) ? elements : [],
+    elements: sortedElements,
     colors: Array.isArray(colors) ? colors : [],
     links: Array.isArray(links) ? links : [],
     html: typeof html === "string" ? html : "",
@@ -364,10 +390,30 @@ export async function snapshotOpenPage(page, url, waitMs, push, response = null,
 }
 
 export async function capturePageFromUrl(url, waitMs = SCAN_RENDER_WAIT_MS, auth = null) {
-  const browser = await launchBrowser();
+  const useVisibleBrowser = isAuthEnabled(auth);
+  let browser;
+  let page;
+
+  if (isAuthEnabled(auth)) {
+    const session = await openBrowserForAuth(
+      { ...auth, targetUrl: url },
+      {
+        onStep: (message) => {
+          // logged after capture starts
+        },
+      },
+    );
+    browser = session.browser;
+    page = session.page;
+  } else {
+    browser = await launchBrowser({
+      headless: !useVisibleBrowser,
+      slowMo: 0,
+    });
+    page = await newPreparedPage(browser);
+  }
 
   try {
-    const page = await browser.newPage();
     const { consoleEntries, push } = createConsoleCollector();
 
     attachConsoleListeners(page, url, push);
@@ -375,31 +421,22 @@ export async function capturePageFromUrl(url, waitMs = SCAN_RENDER_WAIT_MS, auth
     await page.setViewport({ width: 1280, height: 900 });
 
     let response = null;
-    let skipGoto = false;
+    let skipGoto = !isAuthEnabled(auth);
 
     if (isAuthEnabled(auth)) {
-      const loginResult = await performLogin(
-        page,
-        { ...auth, targetUrl: url },
-        {
-          navigateToTarget: true,
-          onStep: (message) => push(toConsoleEntry(url, "info", `[Login] ${message}`, "auth")),
-        },
-      );
       push(
         toConsoleEntry(
           url,
           "info",
-          `Authenticated — landed on ${loginResult.finalUrl}${loginResult.title ? ` (${loginResult.title})` : ""}`,
+          `Authenticated — landed on ${page.url()}`,
           "auth",
         ),
       );
-      skipGoto = true;
-      response = { ok: () => true, status: () => 200, url: () => loginResult.finalUrl };
+      response = { ok: () => true, status: () => 200, url: () => page.url() };
     }
 
     if (!skipGoto) {
-      response = await gotoPage(page, url, push);
+      response = await gotoPage(page, url, push, { liveScan: useVisibleBrowser });
     }
 
     const snapshot = await snapshotOpenPage(page, url, waitMs, push, response);

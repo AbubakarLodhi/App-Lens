@@ -1,7 +1,6 @@
-import type { PageAnalysis, TestCase, UIElementInfo } from "../types";
+import type { LinkCheckResult, PageAnalysis, TestCase, UIElementInfo } from "../types";
 import {
   elementLabel,
-  formatElementLocator,
   formatPlatformButtonSteps,
   formatPlatformChatbotSteps,
   formatPlatformFormSteps,
@@ -11,13 +10,119 @@ import {
   formatPlatformUiSteps,
   isUniqueAmongScanned,
   moduleNameFromUrl,
+  sortElementsByVerticalFlow,
 } from "./elementSelector";
-import { explainBrokenLink, isBrokenLink } from "./linkChecker";
+import { isBrokenLink } from "./linkChecker";
 import { rgbToHex } from "./uiInspector";
 
 type TestCaseDraft = Omit<TestCase, "id" | "createdAt" | "updatedAt">;
 
 let caseCounter = 0;
+
+/** Turn a test title into a plain-language description of what it verifies. */
+export function explainTestTitle(title: string): string {
+  const t = title.trim().replace(/\s+/g, " ");
+
+  const verifyAction = t.match(/^Verify "(.+)" triggers the expected action$/i);
+  if (verifyAction) {
+    return `Ensures the "${verifyAction[1]}" button performs the correct action when clicked.`;
+  }
+
+  const verifyNav = t.match(/^Verify "(.+)" navigation reaches destination$/i);
+  if (verifyNav) {
+    return `Ensures the "${verifyNav[1]}" link navigates to the correct page or section.`;
+  }
+
+  const verifyInputValid = t.match(/^Verify "(.+)" accepts valid input$/i);
+  if (verifyInputValid) {
+    return `Ensures the "${verifyInputValid[1]}" field accepts valid user input without errors.`;
+  }
+
+  const verifyInputInvalid = t.match(/^Verify "(.+)" rejects invalid input$/i);
+  if (verifyInputInvalid) {
+    return `Ensures the "${verifyInputInvalid[1]}" field rejects invalid data and shows validation feedback.`;
+  }
+
+  const verifyImage = t.match(/^Verify "(.+)" image loads successfully$/i);
+  if (verifyImage) {
+    return `Ensures the "${verifyImage[1]}" image renders completely without a broken-image icon.`;
+  }
+
+  const buttonStyle = t.match(/^Button "(.+)" dimensions and style$/i);
+  if (buttonStyle) {
+    return `Ensures the "${buttonStyle[1]}" button is visible with the expected size, colors, and styling.`;
+  }
+
+  const subPage = t.match(/^Sub-page loads:\s*(.+)$/i);
+  if (subPage) {
+    return `Ensures the "${subPage[1]}" sub-page loads successfully and displays its main content.`;
+  }
+
+  if (/^Page loads successfully/i.test(t)) {
+    return "Ensures the scanned page opens successfully, renders content, and does not crash.";
+  }
+
+  if (/^Page title is present and meaningful/i.test(t)) {
+    return "Ensures the page has a non-empty, meaningful title shown in the browser tab.";
+  }
+
+  if (/^No console errors on page load/i.test(t)) {
+    return "Ensures the page loads without JavaScript errors in the browser console.";
+  }
+
+  if (/^Page has heading structure/i.test(t)) {
+    return "Ensures the page includes visible headings that organize and structure the content.";
+  }
+
+  if (/^All \d+ links are reachable/i.test(t)) {
+    return "Ensures every link on the page responds successfully without broken or unreachable URLs.";
+  }
+
+  if (/^Broken link detected:/i.test(t)) {
+    return "Confirms the identified link fails to load correctly and should be fixed before release.";
+  }
+
+  if (/^Chatbot responds with a relevant answer/i.test(t)) {
+    return "Ensures the chatbot widget opens and returns a response related to the website content.";
+  }
+
+  if (/^Form submission with valid data/i.test(t)) {
+    return "Ensures the form submits successfully when all required fields contain valid data.";
+  }
+
+  if (/^Form validation blocks empty required fields/i.test(t)) {
+    return "Ensures empty required fields are blocked from submission and validation messages appear.";
+  }
+
+  if (/^A11y:/i.test(t)) {
+    const issue = t.replace(/^A11y:\s*/i, "");
+    return `Ensures the page resolves the accessibility issue: ${issue}.`;
+  }
+
+  if (/^Color .+ on scanned elements/i.test(t)) {
+    return "Ensures UI elements using this color match the design system and brand guidelines.";
+  }
+
+  if (/^Meta description tag is missing/i.test(t)) {
+    return "Ensures the page includes a meta description tag for SEO and search result previews.";
+  }
+
+  if (/^Page is missing H1 heading/i.test(t)) {
+    return "Ensures the page includes an H1 heading for accessibility and SEO structure.";
+  }
+
+  if (/^Verify /i.test(t)) {
+    const rest = t.replace(/^Verify /i, "").replace(/\.$/, "");
+    return `Ensures ${rest.charAt(0).toLowerCase()}${rest.slice(1)}.`;
+  }
+
+  const lower = t.charAt(0).toLowerCase() + t.slice(1).replace(/\.$/, "");
+  if (/^(user|invalid|nav |export |form )/i.test(t)) {
+    return `Ensures ${lower}.`;
+  }
+
+  return `This test validates that ${lower}.`;
+}
 
 function nextId(prefix: string): string {
   caseCounter += 1;
@@ -27,7 +132,7 @@ function nextId(prefix: string): string {
 function makeCase(
   projectId: string,
   scanUrl: string,
-  draft: Omit<TestCaseDraft, "projectId" | "notes" | "lastRunAt" | "status"> & {
+  draft: Omit<TestCaseDraft, "projectId" | "notes" | "lastRunAt" | "status" | "description"> & {
     status?: TestCase["status"];
     notes?: string;
   },
@@ -43,6 +148,7 @@ function makeCase(
     createdAt: now,
     updatedAt: now,
     ...draft,
+    description: explainTestTitle(draft.title),
   };
 }
 
@@ -55,12 +161,6 @@ function realClasses(el: UIElementInfo): string | null {
   return el.classes;
 }
 
-function findScannedElement(analysis: PageAnalysis, ref: string): UIElementInfo | undefined {
-  return analysis.elements.find(
-    (el) => el.selector === ref || el.id === ref || el.id === ref.replace(/^#/, ""),
-  );
-}
-
 function elementsWithColor(analysis: PageAnalysis, color: string): UIElementInfo[] {
   const target = rgbToHex(color);
   return analysis.elements.filter((el) => {
@@ -70,17 +170,37 @@ function elementsWithColor(analysis: PageAnalysis, color: string): UIElementInfo
   });
 }
 
-/** Only elements with a unique, verified selector on the scanned page. */
-function uniqueScannedElements(
-  elements: UIElementInfo[],
-  allElements: UIElementInfo[],
-): UIElementInfo[] {
-  const seen = new Set<string>();
-  return elements.filter((el) => {
-    if (!el.selector || !isUniqueAmongScanned(el.selector, allElements)) return false;
-    if (seen.has(el.selector)) return false;
-    seen.add(el.selector);
-    return true;
+function isNavAnchor(el: UIElementInfo): boolean {
+  return (
+    el.tag === "a" &&
+    !!el.text &&
+    el.text !== "—" &&
+    el.interactable !== false &&
+    el.text.trim().length > 1
+  );
+}
+
+function isButtonElement(el: UIElementInfo): boolean {
+  return el.tag === "button" || el.display === "button";
+}
+
+function isInputElement(el: UIElementInfo): boolean {
+  return ["input", "select", "textarea"].includes(el.tag);
+}
+
+function isImageElement(el: UIElementInfo): boolean {
+  return el.tag === "img";
+}
+
+function findBrokenLinkForElement(
+  el: UIElementInfo,
+  brokenLinks: LinkCheckResult[],
+): LinkCheckResult | undefined {
+  if (el.tag !== "a") return undefined;
+  const text = (el.text || "").trim().toLowerCase();
+  return brokenLinks.find((link) => {
+    const linkText = (link.text || "").trim().toLowerCase();
+    return Boolean(text && linkText && text === linkText);
   });
 }
 
@@ -95,10 +215,20 @@ export function generateTestCasesFromAnalysis(
   const buttonLimit = fullSite ? 30 : 10;
   const inputLimit = fullSite ? 20 : 8;
   const imageLimit = fullSite ? 12 : 5;
+  const linkNavLimit = fullSite ? 12 : 6;
   const allElements = analysis.elements;
   const mainModule = pageModule(scanUrl);
+  const brokenLinks = analysis.links.filter(isBrokenLink);
+  const flowElements = sortElementsByVerticalFlow(allElements);
+  const processedSelectors = new Set<string>();
+  const handledBrokenLinks = new Set<string>();
+  let buttonCount = 0;
+  let inputCount = 0;
+  let imageCount = 0;
+  let linkNavCount = 0;
+  let formsAdded = false;
 
-  // ── SMOKE ──────────────────────────────────────────────
+  // ── Top of page (first viewport band — before scrolling) ──
   cases.push(
     makeCase(projectId, scanUrl, {
       testId: nextId("SM"),
@@ -107,7 +237,6 @@ export function generateTestCasesFromAnalysis(
       module: "Page Load",
       component: "Document",
       title: `Page loads successfully — ${analysis.title}`,
-      description: "Verify the target page loads without errors",
       preconditions: "Browser open, network available",
       steps: `1. Open the application\n2. Go to the ${pageModule(scanUrl)} module\n3. Wait for the page to finish loading`,
       expectedResult: "Page loads with HTTP 200, title displayed, no crash",
@@ -120,16 +249,11 @@ export function generateTestCasesFromAnalysis(
       module: "Page Meta",
       component: "Title Tag",
       title: "Page title is present and meaningful",
-      description: `Expected title: "${analysis.title}"`,
       preconditions: "Page loaded",
       steps: `1. Go to the ${pageModule(scanUrl)} module\n2. Check the browser tab title\n3. Confirm the page title matches the application`,
       expectedResult: `Title should be "${analysis.title}"`,
       priority: "high",
     }),
-  );
-
-
-  cases.push(
     makeCase(projectId, scanUrl, {
       testId: nextId("SM"),
       suite: "smoke",
@@ -137,7 +261,6 @@ export function generateTestCasesFromAnalysis(
       module: "Console",
       component: "JavaScript Errors",
       title: "No console errors on page load",
-      description: "Verify the page does not emit JavaScript errors during load",
       preconditions: "Page loaded",
       steps: `1. Go to the ${pageModule(scanUrl)} module\n2. Open browser developer tools\n3. Monitor the console while the page loads`,
       expectedResult: "No error-level console messages",
@@ -154,7 +277,6 @@ export function generateTestCasesFromAnalysis(
         module: "Content",
         component: "Headings",
         title: "Page has heading structure",
-        description: `${analysis.stats.headings} heading(s) found on page`,
         preconditions: "Page loaded",
         steps: `1. Go to the ${pageModule(scanUrl)} module\n2. Review the page headings\n3. Confirm headings are visible and readable`,
         expectedResult: "At least one heading is visible and readable",
@@ -163,328 +285,6 @@ export function generateTestCasesFromAnalysis(
     );
   }
 
-  // ── SANITY ─────────────────────────────────────────────
-  const brokenLinks = analysis.links.filter(isBrokenLink);
-
-  cases.push(
-    makeCase(projectId, scanUrl, {
-      testId: nextId("SN"),
-      suite: "sanity",
-      type: "functional",
-      module: "Navigation",
-      component: "All Links",
-      title: `All ${analysis.links.length} links are reachable`,
-      description: "Verify every link on the page responds without HTTP errors",
-      preconditions: "Page loaded",
-      steps: `1. Go to the ${pageModule(scanUrl)} module\n2. Review all navigation links on the page\n3. Confirm each link opens without error`,
-      expectedResult: "All links return 2xx/3xx status",
-      priority: "high",
-    }),
-  );
-
-  for (const link of brokenLinks.slice(0, 5)) {
-    cases.push(
-      makeCase(projectId, scanUrl, {
-        testId: nextId("SN"),
-        suite: "sanity",
-        type: "negative",
-        module: "Navigation",
-        component: link.text.slice(0, 40) || "Link",
-        title: `Broken link detected: ${link.text.slice(0, 50)}`,
-        description: explainBrokenLink(link) || `Link ${link.url} returned status ${link.status}`,
-        preconditions: "Page loaded",
-        steps: `1. Go to the ${pageModule(scanUrl)} module\n2. Click the "${link.text || "link"}" link\n3. Verify the destination page loads correctly`,
-        expectedResult: "Link should return 200 OK",
-        priority: "high",
-        notes: `Auto-generated from scan: ${scanUrl} — broken link: ${link.url}`,
-      }),
-    );
-  }
-
-  if (analysis.chatbotProbe?.detected) {
-    cases.push(
-      makeCase(projectId, scanUrl, {
-        testId: nextId("SN"),
-        suite: "sanity",
-        type: "functional",
-        module: "Chatbot",
-        component: "Support Widget",
-        title: "Chatbot responds with a relevant answer",
-        description: analysis.chatbotProbe.detail,
-        preconditions: `User is on the ${mainModule} module`,
-        steps: formatPlatformChatbotSteps(mainModule),
-        expectedResult: "Chatbot replies within 15 seconds with a response related to the website",
-        priority: "high",
-      }),
-    );
-  }
-
-  const navAnchors = uniqueScannedElements(
-    allElements.filter(
-      (e) =>
-        e.tag === "a" &&
-        e.text &&
-        e.text !== "—" &&
-        e.interactable !== false &&
-        e.text.trim().length > 1,
-    ),
-    allElements,
-  );
-  for (const anchor of navAnchors.slice(0, fullSite ? 12 : 6)) {
-    const label = elementLabel(anchor);
-    cases.push(
-      makeCase(projectId, scanUrl, {
-        testId: nextId("SN"),
-        suite: "sanity",
-        type: "functional",
-        module: mainModule,
-        component: label.slice(0, 40),
-        title: `Verify "${label}" navigation reaches destination`,
-        description: `Navigation link on page.\n   ${formatElementLocator(anchor)}`,
-        preconditions: `User is on the ${mainModule} module`,
-        steps: formatPlatformLinkSteps(mainModule, label),
-        expectedResult: "Clicking the link navigates to the correct page or section",
-        priority: "medium",
-        elementSelector: anchor.selector,
-        elementClasses: realClasses(anchor),
-      }),
-    );
-  }
-
-  if (analysis.stats.forms > 0) {
-    const formModule = pageModule(scanUrl);
-    cases.push(
-      makeCase(projectId, scanUrl, {
-        testId: nextId("SN"),
-        suite: "sanity",
-        type: "functional",
-        module: "Forms",
-        component: "Form Submit",
-        title: `Form submission with valid data (${analysis.stats.forms} form(s))`,
-        description: "End-to-end form submission with valid input",
-        preconditions: `User is on the ${formModule} module`,
-        steps: formatPlatformFormSteps(formModule, "submit"),
-        expectedResult: "Form submits successfully with valid data",
-        priority: "critical",
-      }),
-      makeCase(projectId, scanUrl, {
-        testId: nextId("SN"),
-        suite: "sanity",
-        type: "functional",
-        module: "Forms",
-        component: "Form Validation",
-        title: "Form validation blocks empty required fields",
-        description: "Negative test — required fields must not submit empty",
-        preconditions: `User is on the ${formModule} module`,
-        steps: formatPlatformFormSteps(formModule, "validate"),
-        expectedResult: "Validation errors displayed, form not submitted",
-        priority: "high",
-      }),
-    );
-  }
-
-  if (analysis.accessibility.length > 0) {
-    for (const issue of analysis.accessibility.slice(0, 8)) {
-      const scanned = findScannedElement(analysis, issue.element);
-      const locator = scanned
-        ? formatElementLocator(scanned)
-        : issue.type === "Empty Link"
-          ? `href: ${issue.element}`
-          : `Selector: ${issue.element}`;
-
-      cases.push(
-        makeCase(projectId, scanUrl, {
-          testId: nextId("SN"),
-          suite: "sanity",
-          type: "ui-ux",
-          module: "Accessibility",
-          component: scanned ? elementLabel(scanned) : issue.element,
-          title:
-            issue.type === "Empty Link"
-              ? `A11y: Empty link — ${issue.element}`
-              : `A11y: ${issue.type}`,
-          description: scanned
-            ? `${issue.message}\nScanned element:\n   ${locator}`
-            : issue.message,
-          preconditions: "Page loaded",
-          steps:
-            issue.type === "Empty Link"
-              ? `1. Go to the ${pageModule(scanUrl)} module\n2. Find the link "${issue.element ?? "without label"}"\n3. Verify it has visible text or an accessible name`
-              : `1. Go to the ${pageModule(scanUrl)} module\n2. Find the "${issue.element ?? "element"}" control\n3. Verify it meets the accessibility requirement`,
-          expectedResult: issue.message.replace("Missing", "Has").replace("without", "with"),
-          priority: "medium",
-          elementSelector: scanned?.selector ?? (issue.type === "Empty Link" ? null : issue.element),
-          elementClasses: scanned ? realClasses(scanned) : null,
-          notes: `${AUTO_SCAN_PREFIX}${scanUrl} | a11y-key:${issue.type}|${issue.element}`,
-        }),
-      );
-    }
-  }
-
-  // ── REGRESSION — per component (verified selectors only) ─
-  const buttons = uniqueScannedElements(
-    allElements.filter((e) => e.tag === "button" || e.display === "button"),
-    allElements,
-  );
-  for (const btn of buttons.slice(0, buttonLimit)) {
-    const label = elementLabel(btn);
-    const classes = realClasses(btn);
-    const scanResult = analysis.buttonClicks?.find((c) => c.selector === btn.selector);
-    const expectedAction = scanResult
-      ? scanResult.outcome === "navigate"
-        ? `navigates to ${scanResult.destinationUrl ?? "a new page"}`
-        : scanResult.outcome === "modal"
-          ? "opens a modal or detail panel"
-          : "updates the UI as expected"
-      : "the expected screen or action appears";
-
-    cases.push(
-      makeCase(projectId, scanUrl, {
-        testId: nextId("RG"),
-        suite: "regression",
-        type: "functional",
-        module: mainModule,
-        component: label.slice(0, 40),
-        title: `Verify "${label}" triggers the expected action`,
-        description: `Functional button test.\n   ${formatElementLocator(btn)}\n   Expected: ${expectedAction}`,
-        preconditions: `User is on the ${mainModule} module`,
-        steps: formatPlatformButtonSteps(mainModule, label, {
-          hidden: btn.interactable === false,
-        }),
-        expectedResult: `Button click results in ${expectedAction}`,
-        priority: "medium",
-        elementSelector: btn.selector,
-        elementClasses: classes,
-      }),
-      makeCase(projectId, scanUrl, {
-        testId: nextId("RG"),
-        suite: "regression",
-        type: "ui-ux",
-        module: mainModule,
-        component: label.slice(0, 40),
-        title: `Button "${label}" dimensions and style`,
-        description: `Scanned styles — size: ${btn.width}×${btn.height}px, bg: ${btn.backgroundColor}\n   ${formatElementLocator(btn)}`,
-        preconditions: `User is on the ${mainModule} module`,
-        steps: formatPlatformUiSteps(mainModule, label),
-        expectedResult: `Control is visible with correct size (${btn.width}×${btn.height}px) and styling`,
-        priority: "low",
-        elementSelector: btn.selector,
-        elementClasses: classes,
-      }),
-    );
-  }
-
-  const inputs = uniqueScannedElements(
-    allElements.filter((e) => ["input", "select", "textarea"].includes(e.tag)),
-    allElements,
-  );
-  for (const input of inputs.slice(0, inputLimit)) {
-    const label = elementLabel(input);
-    const classes = realClasses(input);
-    cases.push(
-      makeCase(projectId, scanUrl, {
-        testId: nextId("RG"),
-        suite: "regression",
-        type: "functional",
-        module: mainModule,
-        component: label.slice(0, 40),
-        title: `Verify "${label}" accepts valid input`,
-        description: `Scanned ${input.tag} field.\n   ${formatElementLocator(input)}`,
-        preconditions: `User is on the ${mainModule} module`,
-        steps: formatPlatformInputSteps(mainModule, label, "positive"),
-        expectedResult: "Field accepts input without error",
-        priority: "medium",
-        elementSelector: input.selector,
-        elementClasses: classes,
-      }),
-      makeCase(projectId, scanUrl, {
-        testId: nextId("RG"),
-        suite: "regression",
-        type: "functional",
-        module: mainModule,
-        component: label.slice(0, 40),
-        title: `Verify "${label}" rejects invalid input`,
-        description: `Negative boundary test for scanned field.\n   ${formatElementLocator(input)}`,
-        preconditions: `User is on the ${mainModule} module`,
-        steps: formatPlatformInputSteps(mainModule, label, "negative"),
-        expectedResult: "Validation error shown for invalid input",
-        priority: "medium",
-        elementSelector: input.selector,
-        elementClasses: classes,
-      }),
-    );
-  }
-
-  const images = uniqueScannedElements(
-    allElements.filter((e) => e.tag === "img"),
-    allElements,
-  );
-  for (const img of images.slice(0, imageLimit)) {
-    const classes = realClasses(img);
-    cases.push(
-      makeCase(projectId, scanUrl, {
-        testId: nextId("RG"),
-        suite: "regression",
-        type: "functional",
-        module: mainModule,
-        component: elementLabel(img).slice(0, 40),
-        title: `Verify "${elementLabel(img)}" image loads successfully`,
-        description: `Functional image load test.\n   ${formatElementLocator(img)}`,
-        preconditions: `User is on the ${mainModule} module`,
-        steps: formatPlatformImageSteps(mainModule, elementLabel(img)),
-        expectedResult: "Image loads completely with no broken-image icon",
-        priority: "low",
-        elementSelector: img.selector,
-        elementClasses: classes,
-      }),
-    );
-  }
-
-  for (const color of analysis.colors.slice(0, 5)) {
-    const matched = elementsWithColor(analysis, color.color).slice(0, 3);
-    if (matched.length === 0) continue;
-
-    const refs = matched
-      .map((el) => `${el.tag} | classes: "${realClasses(el) ?? "none"}" | ${el.selector}`)
-      .join("\n   ");
-
-    cases.push(
-      makeCase(projectId, scanUrl, {
-        testId: nextId("RG"),
-        suite: "regression",
-        type: "ui-ux",
-        module: "Design System",
-        component: rgbToHex(color.color),
-        title: `Color ${rgbToHex(color.color)} on scanned elements`,
-        description: `Color appears ${color.count} time(s) on page. Verified on:\n   ${refs}`,
-        preconditions: "Page loaded",
-        steps: `1. Go to the Design System module\n2. Review UI elements using color ${rgbToHex(color.color)}\n3. Compare the color with brand and design guidelines`,
-        expectedResult: `Color ${rgbToHex(color.color)} matches brand guidelines on listed elements`,
-        priority: "low",
-      }),
-    );
-  }
-
-  // ── Per crawled page ───────────────────────────────────
-  for (const page of analysis.pages.filter((p) => p.url !== scanUrl).slice(0, 8)) {
-    cases.push(
-      makeCase(projectId, scanUrl, {
-        testId: nextId("RG"),
-        suite: "regression",
-        type: "functional",
-        module: pageModule(page.url),
-        component: "Page",
-        title: `Sub-page loads: ${page.title}`,
-        description: `Crawled page at ${page.url}`,
-        preconditions: "Site accessible",
-        steps: `1. From the main navigation, open the ${pageModule(page.url)} module\n2. Confirm the page title is "${page.title}"\n3. Confirm main content is visible`,
-        expectedResult: `Page "${page.title}" loads with ${page.stats.totalComponents} components`,
-        priority: "medium",
-      }),
-    );
-  }
-
-  // ── SEO checks ─────────────────────────────────────────
   if (!analysis.seo.hasDescription) {
     cases.push(
       makeCase(projectId, scanUrl, {
@@ -494,7 +294,6 @@ export function generateTestCasesFromAnalysis(
         module: "SEO",
         component: "Meta Description",
         title: "Meta description tag is missing",
-        description: "SEO regression — no meta description found",
         preconditions: "Page loaded",
         steps: `1. Go to the ${pageModule(scanUrl)} module\n2. View page metadata or source\n3. Confirm a meta description is present`,
         expectedResult: "Meta description tag should be present",
@@ -513,12 +312,293 @@ export function generateTestCasesFromAnalysis(
         module: "SEO",
         component: "H1 Heading",
         title: "Page is missing H1 heading",
-        description: "SEO/accessibility — no h1 found",
         preconditions: "Page loaded",
         steps: `1. Go to the ${pageModule(scanUrl)} module\n2. Review the main page heading\n3. Confirm exactly one H1 heading is present`,
         expectedResult: "Exactly one h1 heading should be present",
         priority: "medium",
         notes: `Auto-generated from scan: ${scanUrl} — no h1 found`,
+      }),
+    );
+  }
+
+  cases.push(
+    makeCase(projectId, scanUrl, {
+      testId: nextId("SN"),
+      suite: "sanity",
+      type: "functional",
+      module: "Navigation",
+      component: "All Links",
+      title: `All ${analysis.links.length} links are reachable`,
+      preconditions: "Page loaded",
+      steps: `1. Go to the ${pageModule(scanUrl)} module\n2. Review all navigation links on the page\n3. Confirm each link opens without error`,
+      expectedResult: "All links return 2xx/3xx status",
+      priority: "high",
+    }),
+  );
+
+  // ── Vertical flow: top band → scroll down → next band (by Y position) ──
+  for (const el of flowElements) {
+    if (!el.selector || processedSelectors.has(el.selector)) continue;
+    if (!isUniqueAmongScanned(el.selector, allElements)) continue;
+
+    const broken = findBrokenLinkForElement(el, brokenLinks);
+    if (broken && !handledBrokenLinks.has(broken.url)) {
+      handledBrokenLinks.add(broken.url);
+      cases.push(
+        makeCase(projectId, scanUrl, {
+          testId: nextId("SN"),
+          suite: "sanity",
+          type: "negative",
+          module: "Navigation",
+          component: (broken.text || "Link").slice(0, 40),
+          title: `Broken link detected: ${(broken.text || "Link").slice(0, 50)}`,
+          preconditions: "Page loaded",
+          steps: `1. Go to the ${pageModule(scanUrl)} module\n2. Click the "${broken.text || "link"}" link\n3. Verify the destination page loads correctly`,
+          expectedResult: "Link should return 200 OK",
+          priority: "high",
+          elementSelector: el.selector,
+          elementClasses: realClasses(el),
+          notes: `Auto-generated from scan: ${scanUrl} — broken link: ${broken.url}`,
+        }),
+      );
+    } else if (isNavAnchor(el) && linkNavCount < linkNavLimit && !broken) {
+      const label = elementLabel(el);
+      linkNavCount += 1;
+      cases.push(
+        makeCase(projectId, scanUrl, {
+          testId: nextId("SN"),
+          suite: "sanity",
+          type: "functional",
+          module: mainModule,
+          component: label.slice(0, 40),
+          title: `Verify "${label}" navigation reaches destination`,
+          preconditions: `User is on the ${mainModule} module`,
+          steps: formatPlatformLinkSteps(mainModule, label),
+          expectedResult: "Clicking the link navigates to the correct page or section",
+          priority: "medium",
+          elementSelector: el.selector,
+          elementClasses: realClasses(el),
+        }),
+      );
+    }
+
+    if (!formsAdded && isInputElement(el) && analysis.stats.forms > 0) {
+      formsAdded = true;
+      const formModule = pageModule(scanUrl);
+      cases.push(
+        makeCase(projectId, scanUrl, {
+          testId: nextId("SN"),
+          suite: "sanity",
+          type: "functional",
+          module: "Forms",
+          component: "Form Submit",
+          title: `Form submission with valid data (${analysis.stats.forms} form(s))`,
+          preconditions: `User is on the ${formModule} module`,
+          steps: formatPlatformFormSteps(formModule, "submit"),
+          expectedResult: "Form submits successfully with valid data",
+          priority: "critical",
+        }),
+        makeCase(projectId, scanUrl, {
+          testId: nextId("SN"),
+          suite: "sanity",
+          type: "functional",
+          module: "Forms",
+          component: "Form Validation",
+          title: "Form validation blocks empty required fields",
+          preconditions: `User is on the ${formModule} module`,
+          steps: formatPlatformFormSteps(formModule, "validate"),
+          expectedResult: "Validation errors displayed, form not submitted",
+          priority: "high",
+        }),
+      );
+    }
+
+    if (isButtonElement(el) && buttonCount < buttonLimit) {
+      const label = elementLabel(el);
+      const classes = realClasses(el);
+      const scanResult = analysis.buttonClicks?.find((c) => c.selector === el.selector);
+      const expectedAction = scanResult
+        ? scanResult.outcome === "navigate"
+          ? `navigates to ${scanResult.destinationUrl ?? "a new page"}`
+          : scanResult.outcome === "modal"
+            ? "opens a modal or detail panel"
+            : "updates the UI as expected"
+        : "the expected screen or action appears";
+
+      buttonCount += 1;
+      cases.push(
+        makeCase(projectId, scanUrl, {
+          testId: nextId("RG"),
+          suite: "regression",
+          type: "functional",
+          module: mainModule,
+          component: label.slice(0, 40),
+          title: `Verify "${label}" triggers the expected action`,
+          preconditions: `User is on the ${mainModule} module`,
+          steps: formatPlatformButtonSteps(mainModule, label, {
+            hidden: el.interactable === false,
+          }),
+          expectedResult: `Button click results in ${expectedAction}`,
+          priority: "medium",
+          elementSelector: el.selector,
+          elementClasses: classes,
+        }),
+        makeCase(projectId, scanUrl, {
+          testId: nextId("RG"),
+          suite: "regression",
+          type: "ui-ux",
+          module: mainModule,
+          component: label.slice(0, 40),
+          title: `Button "${label}" dimensions and style`,
+          preconditions: `User is on the ${mainModule} module`,
+          steps: formatPlatformUiSteps(mainModule, label),
+          expectedResult: `Control is visible with correct size (${el.width}×${el.height}px) and styling`,
+          priority: "low",
+          elementSelector: el.selector,
+          elementClasses: classes,
+        }),
+      );
+    }
+
+    if (isInputElement(el) && inputCount < inputLimit) {
+      const label = elementLabel(el);
+      const classes = realClasses(el);
+      inputCount += 1;
+      cases.push(
+        makeCase(projectId, scanUrl, {
+          testId: nextId("RG"),
+          suite: "regression",
+          type: "functional",
+          module: mainModule,
+          component: label.slice(0, 40),
+          title: `Verify "${label}" accepts valid input`,
+          preconditions: `User is on the ${mainModule} module`,
+          steps: formatPlatformInputSteps(mainModule, label, "positive"),
+          expectedResult: "Field accepts input without error",
+          priority: "medium",
+          elementSelector: el.selector,
+          elementClasses: classes,
+        }),
+        makeCase(projectId, scanUrl, {
+          testId: nextId("RG"),
+          suite: "regression",
+          type: "functional",
+          module: mainModule,
+          component: label.slice(0, 40),
+          title: `Verify "${label}" rejects invalid input`,
+          preconditions: `User is on the ${mainModule} module`,
+          steps: formatPlatformInputSteps(mainModule, label, "negative"),
+          expectedResult: "Validation error shown for invalid input",
+          priority: "medium",
+          elementSelector: el.selector,
+          elementClasses: classes,
+        }),
+      );
+    }
+
+    if (isImageElement(el) && imageCount < imageLimit) {
+      const label = elementLabel(el);
+      const classes = realClasses(el);
+      imageCount += 1;
+      cases.push(
+        makeCase(projectId, scanUrl, {
+          testId: nextId("RG"),
+          suite: "regression",
+          type: "functional",
+          module: mainModule,
+          component: label.slice(0, 40),
+          title: `Verify "${label}" image loads successfully`,
+          preconditions: `User is on the ${mainModule} module`,
+          steps: formatPlatformImageSteps(mainModule, label),
+          expectedResult: "Image loads completely with no broken-image icon",
+          priority: "low",
+          elementSelector: el.selector,
+          elementClasses: classes,
+        }),
+      );
+    }
+
+    processedSelectors.add(el.selector);
+  }
+
+  // Remaining broken links not tied to a scanned anchor (still top-to-bottom link order)
+  for (const link of brokenLinks.slice(0, 5)) {
+    if (handledBrokenLinks.has(link.url)) continue;
+    handledBrokenLinks.add(link.url);
+    cases.push(
+      makeCase(projectId, scanUrl, {
+        testId: nextId("SN"),
+        suite: "sanity",
+        type: "negative",
+        module: "Navigation",
+        component: (link.text || "Link").slice(0, 40),
+        title: `Broken link detected: ${(link.text || "Link").slice(0, 50)}`,
+        preconditions: "Page loaded",
+        steps: `1. Go to the ${pageModule(scanUrl)} module\n2. Click the "${link.text || "link"}" link\n3. Verify the destination page loads correctly`,
+        expectedResult: "Link should return 200 OK",
+        priority: "high",
+        notes: `Auto-generated from scan: ${scanUrl} — broken link: ${link.url}`,
+      }),
+    );
+  }
+
+  if (analysis.chatbotProbe?.detected) {
+    cases.push(
+      makeCase(projectId, scanUrl, {
+        testId: nextId("SN"),
+        suite: "sanity",
+        type: "functional",
+        module: "Chatbot",
+        component: "Support Widget",
+        title: "Chatbot responds with a relevant answer",
+        preconditions: `User is on the ${mainModule} module`,
+        steps: formatPlatformChatbotSteps(mainModule),
+        expectedResult: "Chatbot replies within 15 seconds with a response related to the website",
+        priority: "high",
+      }),
+    );
+  }
+
+  const colorsInFlow = analysis.colors
+    .slice(0, 5)
+    .map((color) => ({
+      color,
+      topY: sortElementsByVerticalFlow(elementsWithColor(analysis, color.color))[0]?.y ?? Infinity,
+    }))
+    .filter((entry) => entry.topY !== Infinity)
+    .sort((a, b) => a.topY - b.topY);
+
+  for (const { color } of colorsInFlow) {
+    const hex = rgbToHex(color.color);
+    cases.push(
+      makeCase(projectId, scanUrl, {
+        testId: nextId("RG"),
+        suite: "regression",
+        type: "ui-ux",
+        module: "Design System",
+        component: hex,
+        title: `Color ${hex} on scanned elements`,
+        preconditions: "Page loaded",
+        steps: `1. Go to the Design System module\n2. Review UI elements using color ${hex}\n3. Compare the color with brand and design guidelines`,
+        expectedResult: `Color ${hex} matches brand guidelines on listed elements`,
+        priority: "low",
+      }),
+    );
+  }
+
+  for (const page of analysis.pages.filter((p) => p.url !== scanUrl).slice(0, 8)) {
+    cases.push(
+      makeCase(projectId, scanUrl, {
+        testId: nextId("RG"),
+        suite: "regression",
+        type: "functional",
+        module: pageModule(page.url),
+        component: "Page",
+        title: `Sub-page loads: ${page.title}`,
+        preconditions: "Site accessible",
+        steps: `1. From the main navigation, open the ${pageModule(page.url)} module\n2. Confirm the page title is "${page.title}"\n3. Confirm main content is visible`,
+        expectedResult: `Page "${page.title}" loads with ${page.stats.totalComponents} components`,
+        priority: "medium",
       }),
     );
   }

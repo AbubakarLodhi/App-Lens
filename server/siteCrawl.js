@@ -1,8 +1,9 @@
 import { appendScanJobStep, isScanJobCancelled, registerScanJobBrowser } from "./scanJobs.js";
-import { launchBrowser } from "./puppeteerUtils.js";
+import { launchBrowser, newPreparedPage } from "./puppeteerUtils.js";
 import {
   isAuthEnabled,
   isLoginPath,
+  openBrowserForAuth,
   performLogin,
   resolvePostLoginTargetUrl,
 } from "./siteAuth.js";
@@ -126,16 +127,11 @@ export async function crawlSiteFromUrl(startUrl, options = {}) {
 
   if (liveScan) {
     log("Opening Chrome — watch the browser window for live automation.");
+  } else if (isAuthEnabled(auth)) {
+    log("Opening Chrome for login — complete Cloudflare/human verification if shown.");
   }
 
-  const browser = await launchBrowser({
-    headless: !liveScan,
-    slowMo: liveScan ? 35 : 0,
-  });
-  if (jobId) registerScanJobBrowser(jobId, browser);
-
-  const { consoleEntries, push } = createConsoleCollector();
-  const pages = [];
+  const useVisibleBrowser = liveScan || isAuthEnabled(auth);
 
   const ensureNotCancelled = () => {
     if (jobId && isScanJobCancelled(jobId)) {
@@ -143,40 +139,63 @@ export async function crawlSiteFromUrl(startUrl, options = {}) {
     }
   };
 
+  let browser;
+  let page;
+  let authSession = null;
+
+  if (isAuthEnabled(auth)) {
+    log("Opening normal Chrome for sign-in (Cloudflare-friendly)...");
+    authSession = await openBrowserForAuth(
+      { ...auth, targetUrl: resolvePostLoginTargetUrl(startUrl, auth?.loginUrl || startUrl) },
+      {
+        jobId,
+        shouldCancel: ensureNotCancelled,
+        onStep: (message) => {
+          log(`[Login] ${message}`);
+        },
+      },
+    );
+    browser = authSession.browser;
+    page = authSession.page;
+    if (jobId) registerScanJobBrowser(jobId, browser);
+  } else {
+    browser = await launchBrowser({
+      headless: !useVisibleBrowser,
+      slowMo: liveScan ? 35 : 0,
+    });
+    if (jobId) registerScanJobBrowser(jobId, browser);
+    page = await newPreparedPage(browser);
+  }
+
+  const { consoleEntries, push } = createConsoleCollector();
+  const pages = [];
+
   try {
-    const page = await browser.newPage();
     const origin = new URL(startUrl).origin;
     const entryUrl = resolvePostLoginTargetUrl(startUrl, auth?.loginUrl || startUrl);
     const skipLoginPaths = isAuthEnabled(auth);
 
     attachConsoleListeners(page, entryUrl, push);
-    await page.setViewport({ width: 1280, height: 900 });
 
     let firstUrl = entryUrl;
     if (isAuthEnabled(auth)) {
-      log("Signing in...");
-      const loginResult = await performLogin(
-        page,
-        { ...auth, targetUrl: entryUrl },
-        {
-          navigateToTarget: true,
-          onStep: (message) => {
-            log(`[Login] ${message}`);
-            push(toConsoleEntry(entryUrl, "info", `[Login] ${message}`, "auth"));
-          },
-        },
-      );
-      firstUrl = loginResult.finalUrl || entryUrl;
+      firstUrl = page.url() || entryUrl;
       push(
         toConsoleEntry(
           entryUrl,
           "info",
-          `Authenticated — landed on ${firstUrl}${loginResult.title ? ` (${loginResult.title})` : ""}`,
+          `Authenticated — landed on ${firstUrl}${authSession?.title ? ` (${authSession.title})` : ""}`,
           "auth",
         ),
       );
+      await page.setViewport({ width: 1280, height: 900 }).catch(() => {});
     } else {
-      await gotoPage(page, entryUrl, push);
+      await page.setViewport({ width: 1280, height: 900 }).catch(() => {});
+      await gotoPage(page, entryUrl, push, {
+        liveScan: useVisibleBrowser,
+        shouldCancel: ensureNotCancelled,
+        onStep: log,
+      });
     }
 
     const customUrls = normalizeCustomUrls(customScanUrls, origin, skipLoginPaths);
@@ -216,7 +235,11 @@ export async function crawlSiteFromUrl(startUrl, options = {}) {
 
       let response = null;
       if (pages.length > 0 || !isAuthEnabled(auth)) {
-        response = await gotoPage(page, targetUrl, push);
+        response = await gotoPage(page, targetUrl, push, {
+          liveScan: useVisibleBrowser,
+          shouldCancel: ensureNotCancelled,
+          onStep: log,
+        });
       } else {
         response = { ok: () => true, status: () => 200, url: () => page.url() };
       }
@@ -238,7 +261,11 @@ export async function crawlSiteFromUrl(startUrl, options = {}) {
       });
 
       if (page.url() !== targetUrl) {
-        await gotoPage(page, targetUrl, push);
+        await gotoPage(page, targetUrl, push, {
+          liveScan: useVisibleBrowser,
+          shouldCancel: ensureNotCancelled,
+          onStep: log,
+        });
       }
 
       let chatbotProbe = null;

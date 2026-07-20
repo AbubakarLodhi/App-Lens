@@ -268,13 +268,15 @@ export async function loadPagesForScan(
     onProgress?: (message: string) => void;
     onLiveSteps?: (steps: import("../types").LiveScanStep[]) => void;
     onJobStarted?: (jobId: string) => void;
+    onScanJobUpdate?: (job: import("./liveScan").ScanJobSnapshot) => void;
   },
 ): Promise<LoadedPage[]> {
   const sameOrigin = isSameOrigin(startUrl);
   const liveScan = !!options?.liveScan;
+  const authEnabled = isSiteAuthEnabled(siteAuth, startUrl);
   const onProgress = options?.onProgress;
 
-  if (!sameOrigin || liveScan) {
+  if (!sameOrigin || liveScan || authEnabled) {
     const crawled = await crawlSiteRemote(startUrl, scanScope, siteAuth, {
       liveScan,
       customScanUrls: options?.customScanUrls,
@@ -283,6 +285,7 @@ export async function loadPagesForScan(
       onLiveSteps: options?.onLiveSteps,
       onProgress,
       onJobStarted: options?.onJobStarted,
+      onScanJobUpdate: options?.onScanJobUpdate,
     });
     const loadedPages = crawled.pages.map((page, index) =>
       loadedPageFromCrawl(page, index === 0 ? crawled.consoleEntries : []),

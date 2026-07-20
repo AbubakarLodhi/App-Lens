@@ -1,18 +1,19 @@
 import ExcelJS from "exceljs";
 import * as XLSX from "xlsx";
-import { getTestCaseScanUrl } from "./testCaseGenerator";
+import { getTestCaseScanUrl, explainTestTitle } from "./testCaseGenerator";
 import type { TestCase, TestPriority, TestStatus, TestSuite, TestType } from "../types";
 import { PRIORITY_LABELS, TEST_SUITE_LABELS } from "../types";
 
 export const TEMPLATE_HEADERS = [
-  "ID",
-  "Type",
-  "Priority",
+  "Test ID",
+  "Suite",
+  "Module",
   "Title",
   "Description",
-  "Steps",
+  "Priority",
+  "Preconditions",
+  "Test Steps",
   "Expected Result",
-  "Scan URL",
   "Status",
   "Comments/Ticket",
 ] as const;
@@ -33,13 +34,7 @@ const META_FILL: ExcelJS.Fill = {
 };
 
 function exportPriority(priority: TestPriority): string {
-  if (priority === "critical" || priority === "high") return PRIORITY_LABELS.high;
-  if (priority === "low") return PRIORITY_LABELS.low;
-  return PRIORITY_LABELS.medium;
-}
-
-function exportSuite(suite: TestSuite): string {
-  return TEST_SUITE_LABELS[suite];
+  return PRIORITY_LABELS[priority];
 }
 
 function exportStatus(status: TestStatus): string {
@@ -76,14 +71,15 @@ function styleHeaderRow(row: ExcelJS.Row) {
 
 function applyColumnWidths(sheet: ExcelJS.Worksheet) {
   sheet.columns = [
-    { width: 10 },
-    { width: 14 },
     { width: 12 },
+    { width: 14 },
+    { width: 18 },
     { width: 34 },
     { width: 42 },
+    { width: 12 },
+    { width: 28 },
     { width: 42 },
     { width: 36 },
-    { width: 44 },
     { width: 14 },
     { width: 36 },
   ];
@@ -93,42 +89,42 @@ function addMetaRows(sheet: ExcelJS.Worksheet, scanUrl: string) {
   const titleRow = sheet.getRow(1);
   titleRow.getCell(1).value = "AppLens Web Scan Export";
   titleRow.getCell(1).font = { bold: true, size: 13, color: { argb: "FF1E40AF" } };
-  titleRow.getCell(8).value = "Exported";
-  titleRow.getCell(8).font = { bold: true };
-  titleRow.getCell(9).value = new Date().toLocaleString();
-  titleRow.getCell(9).alignment = { wrapText: true };
+  titleRow.getCell(9).value = "Exported";
+  titleRow.getCell(9).font = { bold: true };
+  titleRow.getCell(10).value = new Date().toLocaleString();
+  titleRow.getCell(10).alignment = { wrapText: true };
 
   const urlRow = sheet.getRow(2);
   urlRow.getCell(1).value = "Scan URL";
   urlRow.getCell(1).font = { bold: true };
   urlRow.getCell(2).value = scanUrl || "—";
   urlRow.getCell(2).alignment = { wrapText: true };
-  sheet.mergeCells(2, 2, 2, 7);
+  sheet.mergeCells(2, 2, 2, 8);
 
   [titleRow, urlRow].forEach((row) => {
     row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
-      if (colNumber > 10) return;
+      if (colNumber > 11) return;
       cell.fill = META_FILL;
     });
   });
 }
 
-function fillDataRow(row: ExcelJS.Row, tc: TestCase, index: number, scanUrl: string) {
-  const rowUrl = getTestCaseScanUrl(tc) || scanUrl;
-  row.getCell(1).value = `TC-${index + 1}`;
-  row.getCell(2).value = exportSuite(tc.suite);
-  row.getCell(3).value = exportPriority(tc.priority);
+function fillDataRow(row: ExcelJS.Row, tc: TestCase, index: number) {
+  row.getCell(1).value = tc.testId || `TC-${index + 1}`;
+  row.getCell(2).value = TEST_SUITE_LABELS[tc.suite];
+  row.getCell(3).value = tc.module;
   row.getCell(4).value = tc.title;
   row.getCell(5).value = tc.description;
-  row.getCell(6).value = tc.steps;
-  row.getCell(7).value = tc.expectedResult;
-  row.getCell(8).value = rowUrl;
-  row.getCell(9).value = exportStatus(tc.status);
-  row.getCell(10).value = tc.notes;
+  row.getCell(6).value = exportPriority(tc.priority);
+  row.getCell(7).value = tc.preconditions;
+  row.getCell(8).value = tc.steps;
+  row.getCell(9).value = tc.expectedResult;
+  row.getCell(10).value = exportStatus(tc.status);
+  row.getCell(11).value = tc.notes;
 
   row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
-    if (colNumber > 10) return;
-    cell.alignment = { vertical: "top", wrapText: colNumber >= 4 && colNumber <= 8 };
+    if (colNumber > 11) return;
+    cell.alignment = { vertical: "top", wrapText: colNumber >= 4 && colNumber <= 9 };
   });
 }
 
@@ -185,7 +181,7 @@ function buildWebScanWorkbook(testCases: TestCase[], scanUrl: string): ExcelJS.W
 
   testCases.forEach((tc, index) => {
     const row = sheet.getRow(DATA_START_ROW + index);
-    fillDataRow(row, tc, index, scanUrl);
+    fillDataRow(row, tc, index);
   });
 
   addResultsSheet(workbook, testCases, scanUrl);
@@ -226,6 +222,7 @@ function normalizePriority(value: string): TestPriority {
   if (v === "critical") return "critical";
   if (v === "high") return "high";
   if (v === "low") return "low";
+  if (v === "normal" || v === "smoke") return "medium";
   return "medium";
 }
 
@@ -267,23 +264,29 @@ function rowToTestCase(
   projectId: string,
   index: number,
 ): Omit<TestCase, "id" | "createdAt" | "updatedAt"> {
-  const suiteRaw = pickRowValue(row, ["Type", "Suite", "suite"]);
+  const suiteRaw = pickRowValue(row, ["Suite", "Type", "suite"]);
   const statusRaw = findStatusColumn(row);
   const scanUrl = pickRowValue(row, ["Scan URL", "scanUrl", "URL", "url"]);
+  const priorityRaw =
+    pickRowValue(row, ["Priority", "priority"]) ||
+    pickRowValue(row, ["Severity", "severity"]);
+
+  const title = pickRowValue(row, ["Title", "title"]) || "Untitled";
+  const descriptionRaw = pickRowValue(row, ["Description", "description"]);
 
   return {
     projectId,
-    testId: pickRowValue(row, ["ID", "Test ID", "testId"]) || `TC-${index + 1}`,
+    testId: pickRowValue(row, ["Test ID", "ID", "testId"]) || `TC-${index + 1}`,
     suite: normalizeSuite(suiteRaw || "regression"),
     type: normalizeType(pickRowValue(row, ["Test Type", "Case Type", "type"])),
     module: pickRowValue(row, ["Module", "module"]),
     component: pickRowValue(row, ["Component", "component"]),
-    title: pickRowValue(row, ["Title", "title"]) || "Untitled",
-    description: pickRowValue(row, ["Description", "description"]),
+    title,
+    description: descriptionRaw || explainTestTitle(title),
     preconditions: pickRowValue(row, ["Preconditions", "preconditions"]),
-    steps: pickRowValue(row, ["Steps", "steps"]),
+    steps: pickRowValue(row, ["Test Steps", "Steps", "steps"]),
     expectedResult: pickRowValue(row, ["Expected Result", "expectedResult"]),
-    priority: normalizePriority(pickRowValue(row, ["Priority", "priority"]) || "medium"),
+    priority: normalizePriority(priorityRaw || "medium"),
     status: normalizeStatus(statusRaw || "not-run"),
     lastRunAt: pickRowValue(row, ["Last Run", "lastRunAt"]) || null,
     scanUrl: scanUrl || null,
@@ -302,7 +305,9 @@ function findTestCaseSheet(workbook: XLSX.WorkBook): string {
 
 function sheetRowsSkipMeta(sheet: XLSX.WorkSheet): Record<string, string>[] {
   const rows = XLSX.utils.sheet_to_json<Record<string, string>>(sheet, { defval: "" });
-  return rows.filter((row) => pickRowValue(row, ["ID", "Test ID", "Title", "title"]));
+  return rows.filter((row) =>
+    pickRowValue(row, ["Test ID", "ID", "Title", "title"]),
+  );
 }
 
 export async function exportTestCasesToExcel(
@@ -353,7 +358,7 @@ export async function downloadExcelTemplate(filename = "applens-test-case-templa
       module: "Page Load",
       component: "Document",
       title: "Page loads successfully",
-      description: "Verify the scanned URL loads without errors",
+      description: explainTestTitle("Page loads successfully"),
       preconditions: "Browser open, network available",
       steps: "1. Navigate to scan URL\n2. Wait for page to load",
       expectedResult: "Page loads with title displayed",
@@ -374,7 +379,7 @@ export async function downloadExcelTemplate(filename = "applens-test-case-templa
       module: "Navigation",
       component: "Links",
       title: "All links are reachable",
-      description: "Sanity check for link health on scanned page",
+      description: explainTestTitle("All links are reachable"),
       preconditions: "Page loaded",
       steps: "1. Open scan URL\n2. Verify links respond successfully",
       expectedResult: "All links return success status",

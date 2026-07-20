@@ -10,7 +10,7 @@ import type {
   TestSuite,
 } from "../types";
 import { TEST_SUITE_LABELS } from "../types";
-import { getTestCaseScanUrl } from "./testCaseGenerator";
+import { explainTestTitle, getTestCaseScanUrl } from "./testCaseGenerator";
 import { explainBrokenLink, isBrokenLink } from "./linkChecker";
 import {
   type InteractionKind,
@@ -47,6 +47,7 @@ export function applyExecutionOutcome(
     scanUrl: tc.scanUrl ?? getTestCaseScanUrl(tc),
     elementSelector: tc.elementSelector ?? null,
     elementClasses: tc.elementClasses ?? null,
+    description: tc.description?.trim() || explainTestTitle(tc.title),
     notes: `${baseNotes}${EXECUTION_NOTE_MARKER} ${outcome.detail}`,
   };
 }
@@ -349,7 +350,7 @@ function evaluateTestCase(
 
   if (title.includes("sub-page loads") || title.startsWith("sub-page")) {
     const crawled = analysis.pages.find(
-      (page) => tc.title.includes(page.title) || tc.description.includes(page.url),
+      (page) => tc.title.includes(page.title) || tc.description?.includes(page.url),
     );
     return crawled
       ? { status: "pass", detail: `Sub-page crawled: ${crawled.url}` }
@@ -489,6 +490,7 @@ function toReportTestCase(tc: TestCase): ReportTestCase {
     component: tc.component,
     title: tc.title,
     description: tc.description,
+    preconditions: tc.preconditions,
     steps: tc.steps,
     expectedResult: tc.expectedResult,
     priority: tc.priority,
