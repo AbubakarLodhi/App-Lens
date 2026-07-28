@@ -249,11 +249,15 @@ export default function Projects() {
                   placeholder="https://app.example.com/dashboard"
                 />
                 <span className="hint">
-                  Page to scan after login (dashboard or homepage). Do not use the /login page — AppLens will sign in first, then open this URL.
+                  Page to open after login (dashboard or homepage), not the /login page.
                 </span>
               </label>
 
               <div className="full-width scan-scope-section">
+                <div className="form-section-header">
+                  <h3>Scan settings</h3>
+                  <p>Choose how AppLens explores the site during a scan.</p>
+                </div>
                 <span className="field-label">Scan scope</span>
                 <div className="scan-scope-options">
                   <label className="scan-scope-option">
@@ -277,11 +281,11 @@ export default function Projects() {
                     />
                     <span>
                       <strong>Full-site exploration</strong>
-                      <small>Visits pages in nav/menu order (dashboard → next link → next). Chatbot is checked once on the first page only.</small>
+                      <small>Visits pages in nav/menu order. Chatbot is checked once on the first page only.</small>
                     </span>
                   </label>
                 </div>
-                <label className="auth-toggle full-width live-scan-toggle">
+                <label className="option-card">
                   <input
                     type="checkbox"
                     checked={liveScan}
@@ -289,27 +293,23 @@ export default function Projects() {
                   />
                   <span>
                     <strong>Show browser during scan</strong>
-                    <small>
-                      Opens visible Chrome, streams each step here, then closes Chrome and returns to AppLens when done.
-                    </small>
+                    <small>Opens visible Chrome and streams each step while the scan runs.</small>
                   </span>
                 </label>
 
                 <label className="full-width custom-urls-field">
-                  <span className="field-label">Custom scan URLs (optional)</span>
+                  <span className="field-label">Custom scan URLs</span>
                   <textarea
                     value={customUrlsText}
                     onChange={(e) => setCustomUrlsText(e.target.value)}
-                    placeholder={"https://app.example.com/dashboard\nhttps://app.example.com/settings\nhttps://app.example.com/team"}
-                    rows={4}
+                    placeholder={"https://app.example.com/dashboard\nhttps://app.example.com/settings"}
+                    rows={3}
                   />
-                  <span className="hint">
-                    Paste one URL per line. With <strong>Full-site</strong> scope, each page is opened, all buttons are clicked, then the scan moves to the next URL.
-                  </span>
+                  <span className="hint">Optional. One URL per line for full-site scans.</span>
                 </label>
 
                 {customUrlsText.trim() && (
-                  <label className="auth-toggle full-width">
+                  <label className="option-card">
                     <input
                       type="checkbox"
                       checked={scanOnlyCustomUrls}
@@ -317,40 +317,44 @@ export default function Projects() {
                     />
                     <span>
                       <strong>Only scan these URLs</strong>
-                      <small>Skip auto-discovery from links — visit only the URLs listed above (requires Full-site scope).</small>
+                      <small>Skip auto-discovery from links and buttons.</small>
                     </span>
                   </label>
                 )}
               </div>
 
               <div className="full-width auth-section">
-                <label className="auth-toggle">
+                <div className="form-section-header">
+                  <h3>Site login</h3>
+                  <p>Used when the target app needs a username and password before scanning.</p>
+                </div>
+
+                <label className="option-card">
                   <input
                     type="checkbox"
                     checked={siteAuth.enabled}
                     onChange={(e) => setSiteAuth({ ...siteAuth, enabled: e.target.checked })}
                   />
-                  <span>Target site requires login</span>
+                  <span>
+                    <strong>Target site requires login</strong>
+                    <small>AppLens signs in first, then opens the Base URL.</small>
+                  </span>
                 </label>
-                <p className="hint">
-                  Credentials are stored locally and sent to the local headless server during scans.
-                  AppLens auto-finds login pages (Login links, /login, /signin) if the homepage has
-                  no password field. Leave Login URL blank to use the project base URL.
-                </p>
 
                 {siteAuth.enabled && (
                   <div className="auth-fields">
                     <label className="full-width">
-                      Login URL
+                      <span className="field-label">Login URL</span>
                       <input
                         type="url"
                         value={siteAuth.loginUrl}
                         onChange={(e) => setSiteAuth({ ...siteAuth, loginUrl: e.target.value })}
                         placeholder={form.baseUrl || "https://app.example.com/login"}
                       />
+                      <span className="hint">Leave blank to use the Base URL / common paths like /login.</span>
                     </label>
                     <label>
-                      Username / Email
+                      <span className="field-label">Username / Email</span>
                       <input
                         value={siteAuth.username}
                         onChange={(e) => setSiteAuth({ ...siteAuth, username: e.target.value })}
@@ -358,7 +362,7 @@ export default function Projects() {
                       />
                     </label>
                     <label>
-                      Password
+                      <span className="field-label">Password</span>
                       <div className="password-input-wrap">
                         <input
                           type={showSitePassword ? "text" : "password"}
@@ -399,8 +403,8 @@ export default function Projects() {
                         </button>
                       </div>
                     </label>
-                    <label>
-                      Account role (if site asks User / Expert / Publisher)
+                    <label className="full-width">
+                      <span className="field-label">Account role</span>
                       <select
                         value={siteAuth.loginRole || "user"}
                         onChange={(e) =>
@@ -414,57 +418,62 @@ export default function Projects() {
                         <option value="expert">Expert</option>
                         <option value="publisher">Publisher</option>
                       </select>
+                      <span className="hint">Only needed if the login page asks for User / Expert / Publisher.</span>
                     </label>
-                    <label className="auth-toggle full-width">
+
+                    <label className="option-card full-width">
                       <input
                         type="checkbox"
                         checked={!!siteAuth.manualLogin}
                         onChange={(e) => setSiteAuth({ ...siteAuth, manualLogin: e.target.checked })}
                       />
                       <span>
-                        <strong>Manual sign-in (Cloudflare sites)</strong>
+                        <strong>Force manual sign-in</strong>
                         <small>
-                          You sign in yourself in Chrome — AppLens will not type credentials. Use when Cloudflare keeps failing.
+                          Keep off for automatic login. Turn on only for Cloudflare sites, or if auto login fails.
                         </small>
                       </span>
                     </label>
-                    <label className="full-width">
-                      Cloudflare cookie (optional)
-                      <input
-                        value={siteAuth.cfClearance ?? ""}
-                        onChange={(e) => setSiteAuth({ ...siteAuth, cfClearance: e.target.value })}
-                        placeholder="Paste cf_clearance value from your normal Chrome"
-                        autoComplete="off"
-                      />
-                      <span className="hint">
-                        Optional — only for full-page Cloudflare blocks. Sites like Aiyubot use Turnstile on the login
-                        form (no cf_clearance cookie). For those, enable Manual sign-in instead.
-                      </span>
-                    </label>
-                    <label className="full-width">
-                      Username selector (optional)
-                      <input
-                        value={siteAuth.usernameSelector}
-                        onChange={(e) => setSiteAuth({ ...siteAuth, usernameSelector: e.target.value })}
-                        placeholder='input[name="email"]'
-                      />
-                    </label>
-                    <label>
-                      Password selector (optional)
-                      <input
-                        value={siteAuth.passwordSelector}
-                        onChange={(e) => setSiteAuth({ ...siteAuth, passwordSelector: e.target.value })}
-                        placeholder="input[type=password]"
-                      />
-                    </label>
-                    <label>
-                      Submit selector (optional)
-                      <input
-                        value={siteAuth.submitSelector}
-                        onChange={(e) => setSiteAuth({ ...siteAuth, submitSelector: e.target.value })}
-                        placeholder='button[type="submit"]'
-                      />
-                    </label>
+
+                    <details className="auth-advanced full-width">
+                      <summary>Advanced options</summary>
+                      <div className="auth-advanced-body">
+                        <label className="full-width">
+                          <span className="field-label">Cloudflare cookie</span>
+                          <input
+                            value={siteAuth.cfClearance ?? ""}
+                            onChange={(e) => setSiteAuth({ ...siteAuth, cfClearance: e.target.value })}
+                            placeholder="Optional cf_clearance value"
+                            autoComplete="off"
+                          />
+                        </label>
+                        <label>
+                          <span className="field-label">Username selector</span>
+                          <input
+                            value={siteAuth.usernameSelector}
+                            onChange={(e) => setSiteAuth({ ...siteAuth, usernameSelector: e.target.value })}
+                            placeholder='input[name="email"]'
+                          />
+                        </label>
+                        <label>
+                          <span className="field-label">Password selector</span>
+                          <input
+                            value={siteAuth.passwordSelector}
+                            onChange={(e) => setSiteAuth({ ...siteAuth, passwordSelector: e.target.value })}
+                            placeholder="input[type=password]"
+                          />
+                        </label>
+                        <label>
+                          <span className="field-label">Submit selector</span>
+                          <input
+                            value={siteAuth.submitSelector}
+                            onChange={(e) => setSiteAuth({ ...siteAuth, submitSelector: e.target.value })}
+                            placeholder='button[type="submit"]'
+                          />
+                        </label>
+                      </div>
+                    </details>
+
                     <div className="full-width login-test-panel">
                       <button
                         type="button"
@@ -474,9 +483,7 @@ export default function Projects() {
                       >
                         {loginTest.status === "running" ? "Verifying login..." : "Verify Login"}
                       </button>
-                      <p className="hint">
-                        Runs a real browser login, then opens the Base URL (homepage/dashboard — not /login). Watch the steps below to see exactly what AppLens does.
-                      </p>
+                      <p className="hint">Tests login in Chrome, then opens the Base URL.</p>
                       {loginTest.status !== "idle" && (
                         <div className={`login-test-result login-test-${loginTest.status}`}>
                           <strong>{loginTest.message}</strong>

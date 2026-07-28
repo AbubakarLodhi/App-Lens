@@ -1,10 +1,9 @@
 import { appendScanJobStep, isScanJobCancelled, registerScanJobBrowser } from "./scanJobs.js";
 import { launchBrowser, newPreparedPage } from "./puppeteerUtils.js";
 import {
+  authenticateForScan,
   isAuthEnabled,
   isLoginPath,
-  openBrowserForAuth,
-  performLogin,
   resolvePostLoginTargetUrl,
 } from "./siteAuth.js";
 import { probeChatbot } from "./chatbotProbe.js";
@@ -144,11 +143,12 @@ export async function crawlSiteFromUrl(startUrl, options = {}) {
   let authSession = null;
 
   if (isAuthEnabled(auth)) {
-    log("Opening normal Chrome for sign-in (Cloudflare-friendly)...");
-    authSession = await openBrowserForAuth(
+    log("Signing in — auto when no Cloudflare, manual only if Cloudflare is shown...");
+    authSession = await authenticateForScan(
       { ...auth, targetUrl: resolvePostLoginTargetUrl(startUrl, auth?.loginUrl || startUrl) },
       {
         jobId,
+        liveScan,
         shouldCancel: ensureNotCancelled,
         onStep: (message) => {
           log(`[Login] ${message}`);
@@ -158,6 +158,9 @@ export async function crawlSiteFromUrl(startUrl, options = {}) {
     browser = authSession.browser;
     page = authSession.page;
     if (jobId) registerScanJobBrowser(jobId, browser);
+    if (authSession.mode === "auto") {
+      log("Auto sign-in complete.");
+    }
   } else {
     browser = await launchBrowser({
       headless: !useVisibleBrowser,

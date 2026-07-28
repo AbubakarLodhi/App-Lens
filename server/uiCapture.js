@@ -2,7 +2,7 @@ import { randomUUID } from "crypto";
 import { launchBrowser, newPreparedPage } from "./puppeteerUtils.js";
 import { autoScrollPage } from "./pageScroll.js";
 import { waitForAccessGate } from "./accessGate.js";
-import { isAuthEnabled, openBrowserForAuth, performLogin } from "./siteAuth.js";
+import { isAuthEnabled, authenticateForScan } from "./siteAuth.js";
 
 export const SCAN_RENDER_WAIT_MS = 5000;
 
@@ -395,12 +395,11 @@ export async function capturePageFromUrl(url, waitMs = SCAN_RENDER_WAIT_MS, auth
   let page;
 
   if (isAuthEnabled(auth)) {
-    const session = await openBrowserForAuth(
+    const session = await authenticateForScan(
       { ...auth, targetUrl: url },
       {
-        onStep: (message) => {
-          // logged after capture starts
-        },
+        liveScan: useVisibleBrowser,
+        onStep: () => {},
       },
     );
     browser = session.browser;

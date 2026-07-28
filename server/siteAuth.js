@@ -1,7 +1,9 @@
 import { detectAccessGate, isTurnstileSatisfied, waitForAccessGate } from "./accessGate.js";
 import {
   connectToChrome,
+  launchBrowser,
   launchDetachedChrome,
+  newPreparedPage,
 } from "./puppeteerUtils.js";
 import {
   consumeManualLoginContinue,
@@ -672,6 +674,87 @@ async function waitForManualSessionDetached(options = {}) {
 }
 
 /**
+ * Smart login for scans:
+ * - No Cloudflare → auto-fill username/password and submit
+ * - Cloudflare / Turnstile / manualLogin → open normal Chrome for manual sign-in
+ */
+export async function authenticateForScan(auth, options = {}) {
+  const { onStep, shouldCancel, jobId = null, liveScan = false } = options;
+  const log = (message) => onStep?.(message);
+
+  const config = normalizeAuth(auth, auth?.targetUrl || "");
+  if (!isAuthEnabled(config)) {
+    throw new Error("Site authentication is not configured.");
+  }
+
+  if (config.manualLogin) {
+    log("Manual sign-in enabled in project settings.");
+    const session = await openBrowserForAuth(auth, options);
+    return { ...session, mode: "manual" };
+  }
+
+  if (!config.username || !config.password) {
+    log("No username/password saved — using manual sign-in.");
+    const session = await openBrowserForAuth(auth, options);
+    return { ...session, mode: "manual" };
+  }
+
+  const loginPageUrl = resolveAuthLoginPageUrl(config);
+  log(`Checking login page for Cloudflare: ${loginPageUrl}`);
+
+  const browser = await launchBrowser({
+    headless: !liveScan,
+    slowMo: 0,
+  });
+  const page = await newPreparedPage(browser);
+
+  try {
+    await page.goto(loginPageUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
+    await page.waitForNetworkIdle({ idleTime: 500, timeout: 8000 }).catch(() => {});
+
+    const gate = await detectAccessGate(page);
+    const turnstileOnPage = await pageHasTurnstileWidget(page);
+    const hasCloudflare = !!gate.blocked || turnstileOnPage;
+
+    if (hasCloudflare) {
+      log("Cloudflare detected — opening normal Chrome for manual sign-in.");
+      await browser.close().catch(() => {});
+      const session = await openBrowserForAuth(auth, options);
+      return { ...session, mode: "manual" };
+    }
+
+    log("No Cloudflare — signing in automatically...");
+    const result = await performLogin(
+      page,
+      {
+        ...auth,
+        loginUrl: loginPageUrl,
+        targetUrl: config.targetUrl,
+      },
+      {
+        navigateToTarget: true,
+        liveScan,
+        shouldCancel,
+        jobId,
+        forceAuto: true,
+        skipInitialGoto: true,
+      },
+    );
+
+    return {
+      browser,
+      page,
+      finalUrl: result.finalUrl,
+      title: result.title,
+      mode: "auto",
+    };
+  } catch (err) {
+    await browser.close().catch(() => {});
+    throw err;
+  }
+}
+
+/**
  * Open a normal Chrome window (no Puppeteer during login), wait for sign-in, then connect.
  * Avoids Cloudflare bot detection on Turnstile login pages.
  */
@@ -848,8 +931,16 @@ async function findSubmitButton(page, submitSelectors) {
 }
 
 export async function performLogin(page, auth, options = {}) {
-  const { navigateToTarget = false, onStep, liveScan = false, shouldCancel, jobId = null } = options;
-  const accessGateOptions = { liveScan, onStep, shouldCancel, allowManual: liveScan };
+  const {
+    navigateToTarget = false,
+    onStep,
+    liveScan = false,
+    shouldCancel,
+    jobId = null,
+    forceAuto = false,
+    skipInitialGoto = false,
+  } = options;
+  const accessGateOptions = { liveScan, onStep, shouldCancel, allowManual: liveScan && !forceAuto };
   const steps = [];
   const log = (message) => {
     steps.push(message);
@@ -863,25 +954,28 @@ export async function performLogin(page, auth, options = {}) {
 
   let loginUrl;
   try {
-    loginUrl = new URL(config.loginUrl).href;
+    loginUrl = resolveAuthLoginPageUrl(config);
   } catch {
     throw new Error("Invalid login URL.");
   }
 
-  log(`Opening login page: ${loginUrl}`);
+  if (!skipInitialGoto) {
+    log(`Opening login page: ${loginUrl}`);
 
-  if (config.cfClearance) {
-    const applied = await applyCloudflareCookie(page, loginUrl, config.cfClearance);
-    if (applied) log("Applied Cloudflare cookie from project settings.");
+    if (config.cfClearance) {
+      const applied = await applyCloudflareCookie(page, loginUrl, config.cfClearance);
+      if (applied) log("Applied Cloudflare cookie from project settings.");
+    }
+
+    await page.goto(loginUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
+    await page.waitForNetworkIdle({ idleTime: 500, timeout: 8000 }).catch(() => {});
   }
-
-  await page.goto(loginUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
-  await page.waitForNetworkIdle({ idleTime: 500, timeout: 8000 }).catch(() => {});
 
   const gate = await detectAccessGate(page);
   const turnstileOnPage = await pageHasTurnstileWidget(page);
-  // Turnstile login pages: never auto-type — it races with the user and causes failures.
-  const useManualLogin = config.manualLogin || gate.blocked || turnstileOnPage;
+  // Auto when no Cloudflare; manual only if forced or Cloudflare is present.
+  const useManualLogin =
+    !forceAuto && (config.manualLogin || gate.blocked || turnstileOnPage);
 
   if (useManualLogin) {
     if (config.manualLogin) {
@@ -898,8 +992,10 @@ export async function performLogin(page, auth, options = {}) {
       shouldCancel,
       jobId,
     });
-  } else {
+  } else if (!forceAuto) {
     await waitForAccessGate(page, accessGateOptions).catch(() => {});
+  } else {
+    log("Auto sign-in: entering credentials...");
   }
 
   if (page.url() !== loginUrl) {
@@ -1016,15 +1112,16 @@ export async function testSiteLogin(auth, targetUrl = "") {
   const log = (message) => steps.push(message);
   let browser;
   try {
-    const session = await openBrowserForAuth(
+    const session = await authenticateForScan(
       { ...auth, targetUrl: targetUrl || auth?.targetUrl || auth?.loginUrl },
-      { onStep: log },
+      { onStep: log, liveScan: true },
     );
     browser = session.browser;
     return {
       success: true,
       finalUrl: session.finalUrl,
       title: session.title,
+      mode: session.mode,
       steps,
     };
   } catch (err) {
