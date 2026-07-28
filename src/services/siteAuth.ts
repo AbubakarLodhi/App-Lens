@@ -1,5 +1,6 @@
 import type { Project, ProjectSiteAuth } from "../types";
 import { EMPTY_PROJECT_SITE_AUTH } from "../types";
+import { apiUrl } from "./apiBase";
 
 export function getProjectSiteAuth(project: Project | null | undefined): ProjectSiteAuth {
   return {
@@ -101,7 +102,7 @@ export async function testSiteLoginRemote(
     payload.loginUrl,
   );
 
-  const res = await fetch("/api/test-site-login", {
+  const res = await fetch(apiUrl("/api/test-site-login"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ url: postLoginUrl, auth: payload }),

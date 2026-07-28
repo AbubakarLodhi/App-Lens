@@ -1,4 +1,5 @@
 import type { LinkCheckResult, ProjectSiteAuth } from "../types";
+import { apiUrl } from "./apiBase";
 import { authPayload } from "./siteAuth";
 
 export function extractLinksFromDocument(doc: Document, baseUrl: string): { url: string; text: string }[] {
@@ -115,7 +116,7 @@ async function checkLinkRemote(
   }
 
   try {
-    const res = await fetch(`/api/check-link?url=${encodeURIComponent(url)}`);
+    const res = await fetch(apiUrl(`/api/check-link?url=${encodeURIComponent(url)}`));
     const data = (await res.json()) as {
       status?: number | "error" | "skipped" | "unverified";
       error?: string;
@@ -298,7 +299,7 @@ export async function checkAllLinksAuthenticated(
   onProgress?: (completed: number, total: number) => void,
   scanUrl?: string,
 ): Promise<LinkCheckResult[]> {
-  const res = await fetch("/api/check-links", {
+  const res = await fetch(apiUrl("/api/check-links"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({

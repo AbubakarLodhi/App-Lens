@@ -1,4 +1,5 @@
 import type { LiveScanStep } from "../types";
+import { apiUrl } from "./apiBase";
 import { ScanCancelledError } from "./scanCancel";
 
 export interface ScanJobSnapshot {
@@ -11,7 +12,7 @@ export interface ScanJobSnapshot {
 }
 
 export async function continueManualLoginRemote(jobId: string): Promise<void> {
-  const res = await fetch(`/api/continue-manual-login/${encodeURIComponent(jobId)}`, {
+  const res = await fetch(apiUrl(`/api/continue-manual-login/${encodeURIComponent(jobId)}`), {
     method: "POST",
   });
   if (!res.ok) {
@@ -21,7 +22,7 @@ export async function continueManualLoginRemote(jobId: string): Promise<void> {
 }
 
 export async function fetchScanJob(jobId: string, signal?: AbortSignal): Promise<ScanJobSnapshot> {
-  const res = await fetch(`/api/scan-job/${encodeURIComponent(jobId)}`, { signal });
+  const res = await fetch(apiUrl(`/api/scan-job/${encodeURIComponent(jobId)}`), { signal });
   const data = (await res.json().catch(() => ({}))) as ScanJobSnapshot & { error?: string };
   if (!res.ok) {
     throw new Error(data.error || "Could not load scan job status.");
@@ -30,7 +31,7 @@ export async function fetchScanJob(jobId: string, signal?: AbortSignal): Promise
 }
 
 export async function cancelScanJobRemote(jobId: string): Promise<void> {
-  await fetch(`/api/cancel-scan-job/${encodeURIComponent(jobId)}`, {
+  await fetch(apiUrl(`/api/cancel-scan-job/${encodeURIComponent(jobId)}`), {
     method: "POST",
   }).catch(() => {});
 }

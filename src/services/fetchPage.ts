@@ -1,3 +1,5 @@
+import { apiUrl } from "./apiBase";
+
 export async function fetchPageHtml(url: string): Promise<{ html: string; status: number } | null> {
   // 1. Electron desktop app — no CORS limits
   if (window.applens?.fetchPage) {
@@ -8,9 +10,9 @@ export async function fetchPageHtml(url: string): Promise<{ html: string; status
     }
   }
 
-  // 2. Vite dev proxy — fetches any URL server-side during npm run dev
+  // 2. Vite/API proxy — fetches any URL server-side
   try {
-    const proxy = await fetch(`/api/fetch-page?url=${encodeURIComponent(url)}`);
+    const proxy = await fetch(apiUrl(`/api/fetch-page?url=${encodeURIComponent(url)}`));
     if (proxy.ok) {
       const data = (await proxy.json()) as { html: string; status: number };
       if (data.html) return data;

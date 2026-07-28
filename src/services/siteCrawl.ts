@@ -1,4 +1,5 @@
 import type { ProjectScanScope, ProjectSiteAuth, LiveScanStep } from "../types";
+import { apiUrl } from "./apiBase";
 import { ScanCancelledError } from "./scanCancel";
 import { cancelScanJobRemote, waitForScanJob } from "./liveScan";
 import { authPayload } from "./siteAuth";
@@ -47,7 +48,7 @@ async function startCrawlJob(
   scanOnlyCustomUrls: boolean,
   signal?: AbortSignal,
 ): Promise<CrawlStartResponse> {
-  const res = await fetch("/api/crawl-site", {
+  const res = await fetch(apiUrl("/api/crawl-site"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({

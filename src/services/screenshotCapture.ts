@@ -1,5 +1,6 @@
 import type { ProjectSiteAuth } from "../types";
 import { postHeadlessApi } from "./headlessApi";
+import { apiUrl } from "./apiBase";
 import { authPayload, isSiteAuthEnabled } from "./siteAuth";
 import { resolveTargetUrl } from "./urlUtils";
 
@@ -41,7 +42,7 @@ export async function captureScreenshotRemote(
     wait: String(waitMs),
   });
 
-  const res = await fetch(`/api/capture-screenshot?${params}`);
+  const res = await fetch(apiUrl(`/api/capture-screenshot?${params}`));
   const data = (await res.json().catch(() => ({}))) as ScreenshotCaptureResult & { error?: string };
 
   if (!res.ok) {

@@ -1,4 +1,5 @@
 import type { ProjectSiteAuth } from "../types";
+import { apiUrl } from "./apiBase";
 import { authPayload } from "./siteAuth";
 
 export type InteractionKind =
@@ -28,7 +29,7 @@ export async function runTestInteractionsApi(
 ): Promise<Array<{ id: string; status: string; detail: string }>> {
   if (tests.length === 0) return [];
 
-  const res = await fetch("/api/run-test-interactions", {
+  const res = await fetch(apiUrl("/api/run-test-interactions"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
