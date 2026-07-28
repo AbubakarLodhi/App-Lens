@@ -10,14 +10,6 @@ export interface ScanJobSnapshot {
   awaitingManualLogin?: boolean;
 }
 
-declare global {
-  interface Window {
-    applens?: {
-      focusApp?: () => Promise<void>;
-    };
-  }
-}
-
 export async function continueManualLoginRemote(jobId: string): Promise<void> {
   const res = await fetch(`/api/continue-manual-login/${encodeURIComponent(jobId)}`, {
     method: "POST",

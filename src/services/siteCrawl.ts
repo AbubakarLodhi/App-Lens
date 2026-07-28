@@ -114,8 +114,7 @@ export async function crawlSiteRemote(
   return job.result as SiteCrawlResult;
 }
 
-export async function cancelActiveCrawlJob(jobId: string | null, signal?: AbortSignal): Promise<void> {
-  signal?.abort();
+export async function cancelActiveCrawlJob(jobId: string | null, _signal?: AbortSignal): Promise<void> {
   if (jobId) {
     await cancelScanJobRemote(jobId);
   }

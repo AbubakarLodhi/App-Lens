@@ -10,18 +10,6 @@ export interface ScreenshotCaptureResult {
   height: number;
 }
 
-declare global {
-  interface Window {
-    applens?: {
-      captureScreenshot?: (
-        url: string,
-        waitMs?: number,
-        auth?: ProjectSiteAuth | null,
-      ) => Promise<ScreenshotCaptureResult>;
-    };
-  }
-}
-
 export async function captureScreenshotRemote(
   url: string,
   waitMs = 5000,

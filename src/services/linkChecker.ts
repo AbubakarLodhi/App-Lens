@@ -1,16 +1,6 @@
 import type { LinkCheckResult, ProjectSiteAuth } from "../types";
 import { authPayload } from "./siteAuth";
 
-declare global {
-  interface Window {
-    applens?: {
-      fetchPage: (url: string) => Promise<{ html: string; status: number }>;
-      captureConsole: (url: string, waitMs?: number) => Promise<unknown[]>;
-      checkLink?: (url: string) => Promise<{ status: number | "error" | "skipped" | "unverified"; error?: string; reason?: string }>;
-    };
-  }
-}
-
 export function extractLinksFromDocument(doc: Document, baseUrl: string): { url: string; text: string }[] {
   const anchors = doc.querySelectorAll("a[href]");
   const links: { url: string; text: string }[] = [];

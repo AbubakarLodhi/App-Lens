@@ -62,8 +62,10 @@ export default function BrokenLinks() {
     return String(row.status);
   };
 
-  const displayResults =
-    results.length > 0 ? results : links.map((l) => ({ ...l, status: "pending" as const, responseTime: null }));
+  const displayResults: LinkCheckResult[] =
+    results.length > 0
+      ? results
+      : links.map((l) => ({ ...l, status: "pending" as const, responseTime: null }));
   const brokenCount = results.filter(isBrokenLink).length;
 
   return (

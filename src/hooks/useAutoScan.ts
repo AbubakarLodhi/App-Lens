@@ -35,7 +35,7 @@ export function useAutoScan() {
     if (!scanningRef.current) return;
 
     abortRef.current?.abort();
-    await cancelActiveCrawlJob(activeJobIdRef.current, abortRef.current ?? undefined);
+    await cancelActiveCrawlJob(activeJobIdRef.current, abortRef.current?.signal);
 
     setScanState({
       phase: "idle",

@@ -8,18 +8,6 @@ export interface UiCaptureResult {
   colors: ColorSchemeEntry[];
 }
 
-declare global {
-  interface Window {
-    applens?: {
-      captureUi?: (
-        url: string,
-        waitMs?: number,
-        auth?: ProjectSiteAuth | null,
-      ) => Promise<UiCaptureResult>;
-    };
-  }
-}
-
 export async function captureUiRemote(
   url: string,
   waitMs = 5000,

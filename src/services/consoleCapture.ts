@@ -4,15 +4,6 @@ import type { PageCaptureResult } from "./pageCapture";
 import { isSiteAuthEnabled } from "./siteAuth";
 import { resolveTargetUrl } from "./urlUtils";
 
-declare global {
-  interface Window {
-    applens?: {
-      fetchPage: (url: string) => Promise<{ html: string; status: number }>;
-      captureConsole: (url: string, waitMs?: number) => Promise<ConsoleLogEntry[]>;
-    };
-  }
-}
-
 export async function captureConsoleRemote(
   url: string,
   waitMs = 5000,

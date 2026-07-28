@@ -1,11 +1,3 @@
-declare global {
-  interface Window {
-    applens?: {
-      fetchPage: (url: string) => Promise<{ html: string; status: number }>;
-    };
-  }
-}
-
 export async function fetchPageHtml(url: string): Promise<{ html: string; status: number } | null> {
   // 1. Electron desktop app — no CORS limits
   if (window.applens?.fetchPage) {

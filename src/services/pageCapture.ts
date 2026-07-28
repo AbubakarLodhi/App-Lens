@@ -12,18 +12,6 @@ export interface PageCaptureResult {
   html: string;
 }
 
-declare global {
-  interface Window {
-    applens?: {
-      capturePage?: (
-        url: string,
-        waitMs?: number,
-        auth?: ProjectSiteAuth | null,
-      ) => Promise<PageCaptureResult>;
-    };
-  }
-}
-
 const DEFAULT_WAIT_MS = 5000;
 
 export async function capturePageRemote(

@@ -1,3 +1,4 @@
+// @ts-nocheck — Vite middleware imports untyped server/*.js modules for local API proxies.
 import react from "@vitejs/plugin-react";
 import type { IncomingMessage, ServerResponse } from "http";
 import type { Plugin } from "vite";
