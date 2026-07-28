@@ -1,4 +1,5 @@
 import type { ProjectSiteAuth } from "../types";
+import { apiUrl } from "./apiBase";
 import { authPayload } from "./siteAuth";
 
 export interface HeadlessRequestBody {
@@ -17,7 +18,7 @@ export async function postHeadlessApi<T>(
     auth: authPayload(body.auth ?? undefined, body.url),
   };
 
-  const res = await fetch(path, {
+  const res = await fetch(apiUrl(path), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
