@@ -10,9 +10,9 @@ function userIdFrom(req) {
   return token ? verifyToken(token)?.sub ?? null : null;
 }
 
-router.get("/insights/health", (req, res) => {
+router.get("/insights/health", async (req, res) => {
   const days = Math.min(90, Math.max(7, Number(req.query.days) || 14));
-  res.json(healthSummary(userIdFrom(req), days));
+  res.json(await healthSummary(userIdFrom(req), days));
 });
 
 export default router;

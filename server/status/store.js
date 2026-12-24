@@ -1,45 +1,38 @@
 /**
  * Public status pages and the compact check history behind them (90 days).
  */
-import fs from "fs";
-import path from "path";
 import { randomUUID } from "crypto";
-import { fileURLToPath } from "url";
+import { collection } from "../storage/collection.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.join(__dirname, "..", "..", "data");
-const DB_PATH = path.join(DATA_DIR, "status.json");
 const KEEP_MS = 90 * 86_400_000;
 
-fs.mkdirSync(DATA_DIR, { recursive: true });
+const pages = collection("status_pages", {
+  file: "status.json",
+  key: "pages",
+  userField: "userId",
+  sortField: "createdAt",
+  lookupFields: ["slug"],
+});
+const checks = collection("status_checks", {
+  file: "status.json",
+  key: "checks",
+  parentField: "entity",
+  sortField: "at",
+});
 
-function readDb() {
-  if (!fs.existsSync(DB_PATH)) return { pages: [], checks: [] };
-  try {
-    const d = JSON.parse(fs.readFileSync(DB_PATH, "utf8"));
-    return { pages: d.pages ?? [], checks: d.checks ?? [] };
-  } catch {
-    return { pages: [], checks: [] };
+let lastPrune = 0;
+
+/** state: "up" | "degraded" | "down" */
+export async function recordCheck(kind, id, state, at = new Date().toISOString()) {
+  await checks.insert({ id: randomUUID(), entity: `${kind}:${id}`, kind, entityId: id, state, at });
+  if (Date.now() - lastPrune > 3_600_000) {
+    lastPrune = Date.now();
+    await checks.removeMany({ before: new Date(Date.now() - KEEP_MS).toISOString() });
   }
 }
 
-function writeDb(data) {
-  const tmp = `${DB_PATH}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data), "utf8");
-  fs.renameSync(tmp, DB_PATH);
-}
-
-/** state: "up" | "degraded" | "down" */
-export function recordCheck(kind, id, state, at = new Date().toISOString()) {
-  const db = readDb();
-  const cutoff = Date.now() - KEEP_MS;
-  db.checks = db.checks.filter((c) => new Date(c.at).getTime() >= cutoff);
-  db.checks.push({ kind, id, state, at });
-  writeDb(db);
-}
-
-export function checksFor(kind, id) {
-  return readDb().checks.filter((c) => c.kind === kind && c.id === id);
+export async function checksFor(kind, id) {
+  return checks.list({ parentId: `${kind}:${id}`, order: "asc", since: new Date(Date.now() - KEEP_MS).toISOString() });
 }
 
 const slugify = (s) =>
@@ -62,44 +55,47 @@ function normalize(input, existing = {}) {
   };
 }
 
-export function listPages(userId) {
-  return readDb().pages.filter((p) => !userId || !p.userId || p.userId === userId);
+export async function listPages(userId) {
+  return pages.list({ userId, order: "asc" });
 }
 
-export function getPage(id) {
-  return readDb().pages.find((p) => p.id === id) ?? null;
+export async function getPage(id) {
+  return pages.get(id);
 }
 
-export function getPageBySlug(slug) {
-  return readDb().pages.find((p) => p.slug === slug) ?? null;
+export async function getPageBySlug(slug) {
+  return pages.findOne("slug", String(slug));
 }
 
-export function createPage(input, userId) {
-  const db = readDb();
+const taken = (slug) => new Error(`The address /status/${slug} is taken. Choose another.`);
+
+export async function createPage(input, userId) {
   const page = { id: randomUUID(), userId, ...normalize(input), createdAt: new Date().toISOString() };
-  if (db.pages.some((p) => p.slug === page.slug)) throw new Error(`The address /status/${page.slug} is taken. Choose another.`);
-  db.pages.push(page);
-  writeDb(db);
-  return page;
-}
-
-export function updatePage(id, input) {
-  const db = readDb();
-  const page = db.pages.find((p) => p.id === id);
-  if (!page) return null;
-  const next = normalize(input, page);
-  if (db.pages.some((p) => p.id !== id && p.slug === next.slug)) {
-    throw new Error(`The address /status/${next.slug} is taken. Choose another.`);
+  if (await getPageBySlug(page.slug)) throw taken(page.slug);
+  try {
+    return await pages.insert(page);
+  } catch (err) {
+    if (/already taken/.test(err.message)) throw taken(page.slug);
+    throw err;
   }
-  Object.assign(page, next, { updatedAt: new Date().toISOString() });
-  writeDb(db);
-  return page;
 }
 
-export function deletePage(id) {
-  const db = readDb();
-  const before = db.pages.length;
-  db.pages = db.pages.filter((p) => p.id !== id);
-  writeDb(db);
-  return db.pages.length < before;
+export async function updatePage(id, input) {
+  const current = await pages.get(id);
+  if (!current) return null;
+  const next = normalize(input, current);
+  const clash = await getPageBySlug(next.slug);
+  if (clash && clash.id !== id) throw taken(next.slug);
+  try {
+    return await pages.update(id, { ...next, updatedAt: new Date().toISOString() });
+  } catch (err) {
+    if (/already taken/.test(err.message)) throw taken(next.slug);
+    throw err;
+  }
 }
+
+export async function deletePage(id) {
+  return pages.remove(id);
+}
+
+export { pages as statusPageCollection, checks as statusCheckCollection };

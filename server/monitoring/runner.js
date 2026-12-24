@@ -1,7 +1,9 @@
 /**
- * Executes monitor runs one at a time and schedules recurring runs.
+ * Executes monitor runs as background jobs (Redis/BullMQ or in-process, see ../queue/jobs.js)
+ * and schedules recurring runs.
  */
-import { launchBrowser } from "../puppeteerUtils.js";
+import { launchChromium } from "../browser/playwright.js";
+import { acquireLock, assertTopology, defineJob, useRedis } from "../queue/jobs.js";
 import { capturePage, findBrokenLinks } from "./capture.js";
 import { diffImages } from "./imageDiff.js";
 import { analyzeRun } from "./ai.js";
@@ -13,9 +15,9 @@ import {
   failStaleRuns,
   getMonitor,
   getRun,
+  latestRun,
   listMonitors,
   markMonitorRun,
-  monitorDir,
   previousFinishedRun,
   readImage,
   resultKey,
@@ -24,81 +26,71 @@ import {
   updateRun,
 } from "./store.js";
 
-const queue = [];
-let activeRunId = null;
 let schedulerTimer = null;
 
-export function getActiveRunId() {
-  return activeRunId;
-}
-
-export function isMonitorBusy(monitorId) {
-  if (queue.some((q) => q.monitorId === monitorId)) return true;
-  const active = activeRunId ? getRun(activeRunId) : null;
-  return Boolean(active && active.monitorId === monitorId);
-}
-
-/** Queue a run; returns the created run record. */
-export function enqueueRun(monitorId, trigger = "manual", { baseUrl = null, batchId = null } = {}) {
-  const monitor = getMonitor(monitorId);
-  if (!monitor) throw new Error("Monitor not found.");
-  if (isMonitorBusy(monitorId)) throw new Error("A run for this monitor is already queued or running.");
-  const run = createRun(monitor, trigger, { baseUrl, batchId });
-  markMonitorRun(monitor.id, run.id);
-  queue.push({ monitorId, runId: run.id });
-  void drain();
-  return run;
-}
-
-async function drain() {
-  if (activeRunId) return;
-  const next = queue.shift();
-  if (!next) return;
-  activeRunId = next.runId;
+const monitorJob = defineJob("monitor-runs", async ({ monitorId, runId }) => {
   try {
-    await executeRun(next.monitorId, next.runId);
+    await executeRun(monitorId, runId);
   } catch (err) {
-    updateRun(next.runId, {
+    await updateRun(runId, {
       status: "error",
       error: err instanceof Error ? err.message : String(err),
       finishedAt: new Date().toISOString(),
     });
-  } finally {
-    activeRunId = null;
-    void drain();
   }
+});
+
+/** A monitor is busy while its latest run is still running (works across processes). */
+export async function isMonitorBusy(monitorId) {
+  return (await latestRun(monitorId))?.status === "running";
+}
+
+/** Queue a run; returns the created run record. */
+export async function enqueueRun(monitorId, trigger = "manual", { baseUrl = null, batchId = null } = {}) {
+  const monitor = await getMonitor(monitorId);
+  if (!monitor) throw new Error("Monitor not found.");
+  if (await isMonitorBusy(monitorId)) throw new Error("A run for this monitor is already queued or running.");
+  const run = await createRun(monitor, trigger, { baseUrl, batchId });
+  await markMonitorRun(monitor.id, run.id);
+  try {
+    await monitorJob.enqueue({ monitorId, runId: run.id });
+  } catch (err) {
+    await updateRun(run.id, { status: "error", error: `Could not queue the run: ${err.message}`, finishedAt: new Date().toISOString() });
+    throw err;
+  }
+  return run;
 }
 
 function progress(runId, done, total, message) {
-  updateRun(runId, { progress: { done, total, message } });
+  return updateRun(runId, { progress: { done, total, message } });
 }
 
 async function executeRun(monitorId, runId) {
-  const monitor = getMonitor(monitorId);
+  const monitor = await getMonitor(monitorId);
   if (!monitor) throw new Error("Monitor was deleted.");
-  const baseUrl = getRun(runId)?.baseUrl ?? null;
-  const previousRun = previousFinishedRun(monitorId, runId);
+  const baseUrl = (await getRun(runId))?.baseUrl ?? null;
+  const previousRun = await previousFinishedRun(monitorId, runId);
   const prevByKey = new Map((previousRun?.results ?? []).map((r) => [r.key, r]));
   const total = monitor.urls.length * monitor.viewports.length;
   const results = [];
   let done = 0;
 
-  const browser = await launchBrowser();
+  const browser = await launchChromium();
   try {
     for (const url of monitor.urls) {
       let brokenLinks = null;
       for (const viewport of monitor.viewports) {
         const key = resultKey(url, viewport);
-        progress(runId, done, total, `Capturing ${viewport} · ${url}`);
+        await progress(runId, done, total, `Capturing ${viewport} · ${url}`);
         const base = { key, url, viewport };
         try {
           const cap = await capturePage(browser, rebaseUrl(url, baseUrl), viewport);
           const stamp = Date.now();
-          const screenshotFile = saveImage(monitorId, `shot-${runId}-${done}-${stamp}.png`, cap.screenshot);
+          const screenshotFile = await saveImage(monitorId, `shot-${runId}-${done}-${stamp}.png`, cap.screenshot);
 
           // Link checks once per URL (on the first viewport).
           if (monitor.checkLinks && brokenLinks === null) {
-            progress(runId, done, total, `Checking ${cap.links.length} links · ${url}`);
+            await progress(runId, done, total, `Checking ${cap.links.length} links · ${url}`);
             brokenLinks = await findBrokenLinks(cap.links);
           }
 
@@ -124,14 +116,14 @@ async function executeRun(monitorId, runId) {
             result.newBrokenLinks = result.brokenLinks.filter((l) => !prevBroken.has(l.url));
           }
 
-          const baseline = getMonitor(monitorId)?.baselines?.[key];
-          const baselinePng = baseline ? readImage(monitorId, baseline.file) : null;
+          const baseline = (await getMonitor(monitorId))?.baselines?.[key];
+          const baselinePng = baseline ? await readImage(monitorId, baseline.file) : null;
           if (!baselinePng && baseUrl) {
             // Preview runs never create baselines.
             Object.assign(result, { status: "new", baselineFile: null, mismatchPercent: null, previewUrl: rebaseUrl(url, baseUrl) });
           } else if (!baselinePng) {
             // First capture becomes the baseline automatically.
-            const saved = setBaseline(monitorId, key, {
+            const saved = await setBaseline(monitorId, key, {
               file: screenshotFile,
               runId,
               width: cap.width,
@@ -143,9 +135,9 @@ async function executeRun(monitorId, runId) {
               mismatchPercent: null,
             });
           } else {
-            progress(runId, done, total, `Comparing ${viewport} · ${url}`);
+            await progress(runId, done, total, `Comparing ${viewport} · ${url}`);
             const diff = await diffImages(browser, baselinePng, cap.screenshot);
-            const diffFile = saveImage(monitorId, `diff-${runId}-${done}-${stamp}.png`, diff.diffPng);
+            const diffFile = await saveImage(monitorId, `diff-${runId}-${done}-${stamp}.png`, diff.diffPng);
             Object.assign(result, {
               baselineFile: baseline.file,
               baselineHeight: baseline.height,
@@ -172,7 +164,7 @@ async function executeRun(monitorId, runId) {
           });
         }
         done += 1;
-        updateRun(runId, { results: [...results] });
+        await updateRun(runId, { results: [...results] });
       }
     }
   } finally {
@@ -182,9 +174,9 @@ async function executeRun(monitorId, runId) {
   const summary = summarize(results);
   const finalStatus =
     summary.errors || summary.changed || summary.newConsoleErrors || summary.newBrokenLinks ? "failed" : "passed";
-  const fresh = getMonitor(monitorId) ?? monitor;
+  const fresh = (await getMonitor(monitorId)) ?? monitor;
   const needsAi = fresh.aiEnabled && (finalStatus === "failed" || summary.newBaselines > 0);
-  let run = updateRun(runId, {
+  let run = await updateRun(runId, {
     results,
     summary,
     progress: { done: total, total, message: needsAi ? "AI is reviewing the results…" : "Finishing…" },
@@ -192,16 +184,16 @@ async function executeRun(monitorId, runId) {
 
   if (needsAi) {
     try {
-      const ai = await analyzeRun({ monitor: fresh, run, previousRun, monitorFolder: monitorDir(monitorId) });
-      run = updateRun(runId, { ai });
+      const ai = await analyzeRun({ monitor: fresh, run, previousRun });
+      run = await updateRun(runId, { ai });
     } catch (err) {
-      run = updateRun(runId, {
+      run = await updateRun(runId, {
         ai: { error: err instanceof Error ? err.message : String(err), generatedAt: new Date().toISOString() },
       });
     }
   }
 
-  run = updateRun(runId, {
+  run = await updateRun(runId, {
     status: finalStatus,
     finishedAt: new Date().toISOString(),
     progress: { done: total, total, message: "Done" },
@@ -209,10 +201,10 @@ async function executeRun(monitorId, runId) {
   // Status pages: production checks only (not CI previews). Visual changes are not downtime.
   if (!baseUrl) {
     const errors = results.filter((r) => r.status === "error").length;
-    recordCheck("monitor", monitorId, errors === 0 ? "up" : errors === results.length ? "down" : "degraded");
+    await recordCheck("monitor", monitorId, errors === 0 ? "up" : errors === results.length ? "down" : "degraded");
   }
   const alert = await sendAlert(fresh, run);
-  if (alert.sent || alert.error) updateRun(runId, { alert });
+  if (alert.sent || alert.error) await updateRun(runId, { alert });
 }
 
 function summarize(results) {
@@ -233,32 +225,39 @@ function summarize(results) {
 
 /** Re-run AI on a finished run (e.g. after signing in to Claude). */
 export async function reanalyzeRun(runId) {
-  const run = getRun(runId);
+  const run = await getRun(runId);
   if (!run) throw new Error("Run not found.");
   if (run.status === "running") throw new Error("Run is still in progress.");
-  const monitor = getMonitor(run.monitorId);
+  const monitor = await getMonitor(run.monitorId);
   if (!monitor) throw new Error("Monitor not found.");
-  const previousRun = previousFinishedRun(monitor.id, run.id);
-  const ai = await analyzeRun({ monitor, run, previousRun, monitorFolder: monitorDir(monitor.id) });
+  const previousRun = await previousFinishedRun(monitor.id, run.id);
+  const ai = await analyzeRun({ monitor, run, previousRun });
   return updateRun(runId, { ai });
 }
 
+/** Starts this process's job worker (if it runs jobs) and the lock-guarded scheduler tick. */
 export function startScheduler() {
   if (schedulerTimer) return;
-  failStaleRuns();
-  const tick = () => {
+  assertTopology();
+  monitorJob.startWorker();
+  // Single process: nothing else can be running a job, so every "running" run is orphaned.
+  if (!useRedis()) failStaleRuns({ all: true }).catch((err) => console.error("[monitor]", err.message));
+  const tick = async () => {
+    if (!(await acquireLock("monitor-scheduler", 50_000))) return;
+    if (useRedis()) await failStaleRuns();
     const now = Date.now();
-    for (const m of listMonitors()) {
+    for (const m of await listMonitors()) {
       if (!m.enabled || m.schedule === "manual" || !m.nextRunAt) continue;
-      if (new Date(m.nextRunAt).getTime() > now || isMonitorBusy(m.id)) continue;
+      if (new Date(m.nextRunAt).getTime() > now || (await isMonitorBusy(m.id))) continue;
       try {
-        enqueueRun(m.id, "schedule");
+        await enqueueRun(m.id, "schedule");
       } catch (err) {
         console.error(`[monitor] could not start scheduled run for ${m.name}:`, err.message);
       }
     }
   };
-  schedulerTimer = setInterval(tick, 60_000);
+  const safeTick = () => tick().catch((err) => console.error("[monitor] scheduler:", err.message));
+  schedulerTimer = setInterval(safeTick, 60_000);
   schedulerTimer.unref?.();
-  setTimeout(tick, 5_000).unref?.();
+  setTimeout(safeTick, 5_000).unref?.();
 }

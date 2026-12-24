@@ -10,7 +10,8 @@
  *  auto = api when ANTHROPIC_API_KEY is set, otherwise cli.
  */
 import { aiModel, aiProvider, askClaude } from "../ai/claude.js";
-import { imagePath } from "./store.js";
+import path from "path";
+import { imageFile } from "./store.js";
 
 export { aiProvider };
 const MAX_IMAGE_RESULTS = 4;
@@ -85,28 +86,32 @@ Review this monitoring run and explain what changed and whether it is a bug.
 - Write for a busy developer: concrete, short, no filler. Give a specific suggested fix where you can.
 - verdict: "regression" if anything looks broken, "review" if changes need a human look, "pass" otherwise.`;
 
-function changedWithImages(run, monitorId) {
-  return run.results
+async function changedWithImages(run, monitorId) {
+  const picked = run.results
     .filter((r) => r.status === "changed" && r.diffFile && r.baselineFile && r.screenshotFile)
-    .slice(0, MAX_IMAGE_RESULTS)
-    .map((r) => ({
-      key: r.key,
-      baseline: imagePath(monitorId, r.baselineFile),
-      current: imagePath(monitorId, r.screenshotFile),
-      diff: imagePath(monitorId, r.diffFile),
-    }));
+    .slice(0, MAX_IMAGE_RESULTS);
+  const out = [];
+  for (const r of picked) {
+    const [baseline, current, diff] = await Promise.all([
+      imageFile(monitorId, r.baselineFile),
+      imageFile(monitorId, r.screenshotFile),
+      imageFile(monitorId, r.diffFile),
+    ]);
+    if (baseline && current && diff) out.push({ key: r.key, baseline, current, diff });
+  }
+  return out;
 }
 
 /**
  * Returns { provider, model, verdict, headline, summary, findings, generatedAt }
  * or throws with a readable message.
  */
-export async function analyzeRun({ monitor, run, previousRun, monitorFolder }) {
+export async function analyzeRun({ monitor, run, previousRun }) {
   const provider = aiProvider();
   if (provider === "off") throw new Error("AI review is turned off (MONITOR_AI_PROVIDER=off).");
 
   const text = describeRun(monitor, run, previousRun);
-  const images = changedWithImages(run, monitor.id).flatMap((i) => [
+  const images = (await changedWithImages(run, monitor.id)).flatMap((i) => [
     { label: `baseline for key="${i.key}"`, path: i.baseline },
     { label: `current for key="${i.key}"`, path: i.current },
     { label: `diff for key="${i.key}" (red = changed)`, path: i.diff },
@@ -116,7 +121,7 @@ export async function analyzeRun({ monitor, run, previousRun, monitorFolder }) {
     prompt: text,
     schema: FINDINGS_SCHEMA,
     images,
-    cwd: monitorFolder,
+    cwd: images[0] ? path.dirname(images[0].path) : undefined,
   });
 
   return {

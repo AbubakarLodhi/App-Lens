@@ -2,7 +2,7 @@
  * Captures one page at one viewport: a full-page screenshot (height-capped),
  * console errors, failed requests and the page's links.
  */
-import { preparePage } from "../puppeteerUtils.js";
+import { closePage, gotoSettled, newDevicePage, waitForNetworkQuiet } from "../browser/playwright.js";
 import { autoScrollPage } from "../pageScroll.js";
 import { attachConsoleListeners, createConsoleCollector } from "../uiCapture.js";
 import { checkLinkHttp } from "../linkCheck.js";
@@ -27,35 +27,21 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function capturePage(browser, url, viewportName) {
   const viewport = VIEWPORTS[viewportName] ?? VIEWPORTS.desktop;
-  const page = await browser.newPage();
+  const page = await newDevicePage(browser, viewportName);
   const { consoleEntries, push } = createConsoleCollector();
   let httpStatus = null;
 
   try {
-    await preparePage(page);
-    await page.setViewport({
-      width: viewport.width,
-      height: viewport.height,
-      deviceScaleFactor: 1,
-      isMobile: viewport.isMobile,
-      hasTouch: viewport.isMobile,
-    });
-    if (viewport.userAgent) await page.setUserAgent(viewport.userAgent);
     attachConsoleListeners(page, url, push);
 
-    let response = null;
-    try {
-      response = await page.goto(url, { waitUntil: "networkidle2", timeout: 30000 });
-    } catch {
-      response = await page.goto(url, { waitUntil: "load", timeout: 30000 }).catch(() => null);
-    }
+    const response = await gotoSettled(page, url).catch(() => null);
     httpStatus = response?.status() ?? null;
 
     await sleep(SETTLE_MS);
     await autoScrollPage(page, { maxMs: 12000 }).catch(() => {});
     await page.addStyleTag({ content: FREEZE_CSS }).catch(() => {});
     await page.evaluate(() => window.scrollTo(0, 0));
-    await page.waitForNetworkIdle({ idleTime: 500, timeout: 5000 }).catch(() => {});
+    await waitForNetworkQuiet(page, { idleMs: 500, timeoutMs: 5000 });
     await sleep(600);
 
     const { height, title, links } = await page.evaluate((maxLinks) => {
@@ -81,8 +67,10 @@ export async function capturePage(browser, url, viewportName) {
     const captureHeight = Math.min(height, MAX_CAPTURE_HEIGHT);
     const screenshot = await page.screenshot({
       type: "png",
+      fullPage: true,
       clip: { x: 0, y: 0, width: viewport.width, height: captureHeight },
-      captureBeyondViewport: true,
+      animations: "disabled",
+      caret: "hide",
     });
 
     const consoleErrors = consoleEntries
@@ -101,7 +89,7 @@ export async function capturePage(browser, url, viewportName) {
       links,
     };
   } finally {
-    await page.close().catch(() => {});
+    await closePage(page);
   }
 }
 

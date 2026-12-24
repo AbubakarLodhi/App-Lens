@@ -1,57 +1,63 @@
 /**
- * Runs plain-English tests in headless Chrome, one at a time.
+ * Runs plain-English tests in headless Chromium (Playwright) as background jobs.
  */
-import fs from "fs";
 import path from "path";
-import { launchBrowser, preparePage } from "../puppeteerUtils.js";
+import { closePage, gotoSettled, launchChromium, newDevicePage, waitForNetworkQuiet } from "../browser/playwright.js";
+import { acquireLock, defineJob, useRedis } from "../queue/jobs.js";
 import { attachConsoleListeners, createConsoleCollector } from "../uiCapture.js";
 import { aiProvider, askClaude } from "../ai/claude.js";
 import { planSteps } from "./planner.js";
 import { collectCandidates, describeCandidates, resolveTarget } from "./resolver.js";
-import { createRun, failStaleRuns, getRun, getTest, listRuns, listTests, testDir, updateRun, updateTest } from "./store.js";
-import { VIEWPORTS } from "../monitoring/store.js";
+import {
+  createRun,
+  failStaleRuns,
+  getRun,
+  getTest,
+  imageFile,
+  latestRun,
+  listRuns,
+  listTests,
+  saveImage,
+  updateRun,
+  updateTest,
+} from "./store.js";
 import { appPublicUrl, postWebhook, rebaseUrl } from "../shared/webhook.js";
 import { recordCheck } from "../status/store.js";
 
 const STEP_TIMEOUT_MS = 30_000;
 
-const queue = [];
-let active = null;
-
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export function isTestBusy(testId) {
-  return queue.some((q) => q.testId === testId) || active?.testId === testId;
-}
-
-export function enqueueTestRun(testId, trigger = "manual", { baseUrl = null, batchId = null } = {}) {
-  const test = getTest(testId);
-  if (!test) throw new Error("Test not found.");
-  if (isTestBusy(testId)) throw new Error("This test is already running.");
-  if (!test.steps.length && !test.instructions.trim()) throw new Error("Write some instructions first.");
-  const run = createRun(test, trigger, { baseUrl, batchId });
-  queue.push({ testId, runId: run.id });
-  void drain();
-  return run;
-}
-
-async function drain() {
-  if (active) return;
-  const next = queue.shift();
-  if (!next) return;
-  active = next;
+const testJob = defineJob("nl-test-runs", async ({ testId, runId }) => {
   try {
-    await executeRun(next.testId, next.runId);
+    await executeRun(testId, runId);
   } catch (err) {
-    updateRun(next.runId, {
+    await updateRun(runId, {
       status: "error",
       error: err instanceof Error ? err.message : String(err),
       finishedAt: new Date().toISOString(),
     });
-  } finally {
-    active = null;
-    void drain();
   }
+});
+
+/** Busy while the latest run is still running (works across processes). */
+export async function isTestBusy(testId) {
+  return (await latestRun(testId))?.status === "running";
+}
+
+export async function enqueueTestRun(testId, trigger = "manual", { baseUrl = null, batchId = null } = {}) {
+  const test = await getTest(testId);
+  if (!test) throw new Error("Test not found.");
+  if (await isTestBusy(testId)) throw new Error("This test is already running.");
+  if (!test.steps.length && !test.instructions.trim()) throw new Error("Write some instructions first.");
+  const run = await createRun(test, trigger, { baseUrl, batchId });
+  try {
+    await testJob.enqueue({ testId, runId: run.id });
+  } catch (err) {
+    await updateRun(run.id, { status: "error", error: `Could not queue the run: ${err.message}`, finishedAt: new Date().toISOString() });
+    throw err;
+  }
+  return run;
 }
 
 function substitute(text, variables) {
@@ -81,7 +87,7 @@ function maskSecrets(text, variables) {
 
 async function settle(page) {
   await sleep(300);
-  await page.waitForNetworkIdle({ idleTime: 400, timeout: 6000 }).catch(() => {});
+  await waitForNetworkQuiet(page, { idleMs: 400, timeoutMs: 6000 });
 }
 
 async function pageText(page) {
@@ -124,9 +130,7 @@ async function performStep(page, step, ctx) {
   switch (step.action) {
     case "goto": {
       const url = new URL(value || "/", ctx.startUrl).toString();
-      await page.goto(url, { waitUntil: "networkidle2", timeout: 30000 }).catch(async () => {
-        await page.goto(url, { waitUntil: "load", timeout: 30000 });
-      });
+      await gotoSettled(page, url);
       break;
     }
     case "click": {
@@ -281,33 +285,32 @@ async function analyzeFailure({ test, steps, failed, screenshotPath, elementsTex
     ].join("\n"),
     schema: ANALYSIS_SCHEMA,
     images: screenshotPath ? [{ label: "Screenshot at the failing step", path: screenshotPath }] : [],
-    cwd: path.dirname(screenshotPath || testDir(test.id)),
+    cwd: screenshotPath ? path.dirname(screenshotPath) : undefined,
     timeoutMs: 120_000,
   });
 }
 
 async function executeRun(testId, runId) {
-  let test = getTest(testId);
+  let test = await getTest(testId);
   if (!test) throw new Error("Test was deleted.");
-  const dir = testDir(testId);
   const variables = test.variables ?? {};
-  const baseUrl = getRun(runId)?.baseUrl ?? null;
+  const baseUrl = (await getRun(runId))?.baseUrl ?? null;
   const startUrl = rebaseUrl(test.startUrl, baseUrl);
 
   // Plan when there are no steps or the instructions changed since planning.
   if (!test.steps.length || test.plannedFrom !== test.instructions) {
-    updateRun(runId, { message: "Turning your instructions into steps…" });
+    await updateRun(runId, { message: "Turning your instructions into steps…" });
     const plan = await planSteps({ instructions: test.instructions, startUrl: test.startUrl });
     if (!plan.steps.length) throw new Error(plan.notes || "No runnable steps found in the instructions.");
-    test = updateTest(testId, () => ({
+    test = await updateTest(testId, () => ({
       steps: plan.steps,
       plannedFrom: test.instructions,
       planner: plan.planner,
       planNotes: [plan.warning, plan.notes].filter(Boolean).join(" "),
     }));
-    updateRun(runId, { planner: plan.planner, planWarning: plan.warning ?? null });
+    await updateRun(runId, { planner: plan.planner, planWarning: plan.warning ?? null });
   } else {
-    updateRun(runId, { planner: test.planner });
+    await updateRun(runId, { planner: test.planner });
   }
 
   const results = test.steps.map((s, index) => ({
@@ -325,27 +328,21 @@ async function executeRun(testId, runId) {
     healReason: null,
     url: null,
   }));
-  updateRun(runId, { steps: results, message: "Opening browser…" });
+  await updateRun(runId, { steps: results, message: "Opening browser…" });
 
   const { consoleEntries, push } = createConsoleCollector();
-  const browser = await launchBrowser();
+  const browser = await launchChromium();
   const newCache = {};
   let failed = null;
   let elementsAtFailure = "";
 
   try {
-    const page = await browser.newPage();
-    await preparePage(page);
-    const vp = VIEWPORTS[test.viewport] ?? VIEWPORTS.desktop;
-    await page.setViewport({ width: vp.width, height: vp.height, isMobile: vp.isMobile, hasTouch: vp.isMobile, deviceScaleFactor: 1 });
-    if (vp.userAgent) await page.setUserAgent(vp.userAgent);
+    const page = await newDevicePage(browser, test.viewport);
     attachConsoleListeners(page, startUrl, push);
     page.on("dialog", (d) => d.accept().catch(() => {}));
 
-    updateRun(runId, { message: `Opening ${startUrl}` });
-    await page.goto(startUrl, { waitUntil: "networkidle2", timeout: 30000 }).catch(async () => {
-      await page.goto(startUrl, { waitUntil: "load", timeout: 30000 });
-    });
+    await updateRun(runId, { message: `Opening ${startUrl}` });
+    await gotoSettled(page, startUrl);
     await sleep(500);
 
     for (const r of results) {
@@ -355,7 +352,7 @@ async function executeRun(testId, runId) {
         continue;
       }
       r.status = "running";
-      updateRun(runId, { steps: results, message: `Step ${r.index + 1}: ${r.description || `${r.action} ${r.target}`}` });
+      await updateRun(runId, { steps: results, message: `Step ${r.index + 1}: ${r.description || `${r.action} ${r.target}`}` });
       const started = Date.now();
       try {
         const info = await withTimeout(
@@ -376,23 +373,23 @@ async function executeRun(testId, runId) {
       r.url = page.url();
       const file = `run-${runId}-${r.index}.jpg`;
       try {
-        await page.screenshot({ path: path.join(dir, file), type: "jpeg", quality: 70 });
-        r.screenshot = file;
+        r.screenshot = await saveImage(testId, file, await page.screenshot({ type: "jpeg", quality: 70 }));
       } catch {
         // page may be mid-navigation; skip the screenshot
       }
       if (failed === r) {
         elementsAtFailure = describeCandidates(await collectCandidates(page).catch(() => []), 80);
       }
-      updateRun(runId, { steps: results });
+      await updateRun(runId, { steps: results });
     }
+    await closePage(page);
   } finally {
     await browser.close().catch(() => {});
   }
 
   // Remember element fingerprints from steps that passed, for faster, stable re-runs.
   if (Object.keys(newCache).length) {
-    updateTest(testId, (t) => ({
+    await updateTest(testId, (t) => ({
       steps: t.steps.map((s, i) => (newCache[i] ? { ...s, cache: newCache[i] } : s)),
     }));
   }
@@ -401,7 +398,7 @@ async function executeRun(testId, runId) {
     .filter((e) => e.level === "error")
     .map((e) => maskSecrets(e.message, variables))
     .slice(0, 30);
-  updateRun(runId, {
+  await updateRun(runId, {
     steps: results,
     consoleErrors,
     message: failed && aiProvider() !== "off" ? "Claude is analysing the failure…" : "Done",
@@ -410,12 +407,12 @@ async function executeRun(testId, runId) {
   let analysis = null;
   if (failed && aiProvider() !== "off") {
     try {
-      const shot = failed.screenshot ? path.join(dir, failed.screenshot) : null;
+      const shot = failed.screenshot ? await imageFile(testId, failed.screenshot) : null;
       analysis = await analyzeFailure({
         test,
         steps: results,
         failed,
-        screenshotPath: shot && fs.existsSync(shot) ? shot : null,
+        screenshotPath: shot,
         elementsText: maskSecrets(elementsAtFailure, variables),
         consoleErrors,
       });
@@ -424,21 +421,21 @@ async function executeRun(testId, runId) {
     }
   }
 
-  const finalRun = updateRun(runId, {
+  const finalRun = await updateRun(runId, {
     status: failed ? "failed" : "passed",
     analysis,
     message: "Done",
     finishedAt: new Date().toISOString(),
   });
-  if (!baseUrl) recordCheck("test", testId, failed ? "degraded" : "up");
-  const alert = await sendTestAlert(getTest(testId) ?? test, finalRun);
-  if (alert.sent || alert.error) updateRun(runId, { alert });
+  if (!baseUrl) await recordCheck("test", testId, failed ? "degraded" : "up");
+  const alert = await sendTestAlert((await getTest(testId)) ?? test, finalRun);
+  if (alert.sent || alert.error) await updateRun(runId, { alert });
 }
 
 /** Alert on failures, and once when a failing test recovers. */
 export async function sendTestAlert(test, run, { force = false } = {}) {
   if (!test.webhookUrl) return { sent: false };
-  const previous = listRuns(test.id).find((r) => r.id !== run.id && r.status !== "running");
+  const previous = (await listRuns(test.id)).find((r) => r.id !== run.id && r.status !== "running");
   const recovered = run.status === "passed" && previous && previous.status !== "passed";
   if (!force && run.status === "passed" && !recovered) return { sent: false };
 
@@ -463,24 +460,29 @@ export async function sendTestAlert(test, run, { force = false } = {}) {
 
 let schedulerTimer = null;
 
+/** Starts this process's job worker (if it runs jobs) and the lock-guarded scheduler tick. */
 export function startNlTests() {
-  failStaleRuns();
   if (schedulerTimer) return;
-  const tick = () => {
+  testJob.startWorker();
+  if (!useRedis()) failStaleRuns({ all: true }).catch((err) => console.error("[nl-tests]", err.message));
+  const tick = async () => {
+    if (!(await acquireLock("nl-test-scheduler", 50_000))) return;
+    if (useRedis()) await failStaleRuns();
     const now = Date.now();
-    for (const t of listTests()) {
+    for (const t of await listTests()) {
       if (!t.schedule || t.schedule === "manual" || !t.nextRunAt) continue;
-      if (new Date(t.nextRunAt).getTime() > now || isTestBusy(t.id)) continue;
+      if (new Date(t.nextRunAt).getTime() > now || (await isTestBusy(t.id))) continue;
       try {
-        enqueueTestRun(t.id, "schedule");
+        await enqueueTestRun(t.id, "schedule");
       } catch (err) {
         console.error(`[nl-tests] scheduled run failed to start for ${t.name}:`, err.message);
       }
     }
   };
-  schedulerTimer = setInterval(tick, 60_000);
+  const safeTick = () => tick().catch((err) => console.error("[nl-tests] scheduler:", err.message));
+  schedulerTimer = setInterval(safeTick, 60_000);
   schedulerTimer.unref?.();
-  setTimeout(tick, 7_000).unref?.();
+  setTimeout(safeTick, 7_000).unref?.();
 }
 
 export { getRun };

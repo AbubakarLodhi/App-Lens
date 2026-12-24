@@ -3,6 +3,7 @@ import { verifyToken } from "../auth.js";
 import * as monitorStore from "../monitoring/store.js";
 import * as testStore from "../nlTests/store.js";
 import { SHARE_TYPES, countView, createShare, deleteShare, getShare, listShares } from "../shares/store.js";
+import { sendBlob } from "../storage/blobs.js";
 
 const router = Router();
 
@@ -16,31 +17,32 @@ const bad = (res, err, code = 400) =>
   res.status(code).json({ error: err instanceof Error ? err.message : String(err) });
 
 /** Loads the run and its owner record, checking the caller may share it. */
-function loadOwned(req, type, runId) {
+async function loadOwned(req, type, runId) {
   const userId = userIdFrom(req);
+  if (typeof runId !== "string" || !runId) return null;
   if (type === "monitor-run") {
-    const run = monitorStore.getRun(runId);
-    const owner = run ? monitorStore.getMonitor(run.monitorId) : null;
+    const run = await monitorStore.getRun(runId);
+    const owner = run ? await monitorStore.getMonitor(run.monitorId) : null;
     if (!run || !owner || (owner.userId && userId && owner.userId !== userId)) return null;
     return { run, owner };
   }
   if (type === "test-run") {
-    const run = testStore.getRun(runId);
-    const owner = run ? testStore.getTest(run.testId) : null;
+    const run = await testStore.getRun(runId);
+    const owner = run ? await testStore.getTest(run.testId) : null;
     if (!run || !owner || (owner.userId && userId && owner.userId !== userId)) return null;
     return { run, owner };
   }
   return null;
 }
 
-router.post("/shares", (req, res) => {
+router.post("/shares", async (req, res) => {
   const { type, runId } = req.body ?? {};
   if (!SHARE_TYPES.includes(type)) return bad(res, "Unknown share type.");
-  const found = loadOwned(req, type, runId);
+  const found = await loadOwned(req, type, runId);
   if (!found) return bad(res, "Run not found.", 404);
   if (found.run.status === "running") return bad(res, "Wait for the run to finish before sharing it.", 409);
   const days = Number(req.body?.expiresInDays);
-  const share = createShare({
+  const share = await createShare({
     type,
     runId,
     userId: userIdFrom(req),
@@ -49,17 +51,17 @@ router.post("/shares", (req, res) => {
   res.status(201).json({ share });
 });
 
-router.get("/shares", (req, res) => {
+router.get("/shares", async (req, res) => {
   const type = String(req.query.type ?? "");
   const runId = String(req.query.runId ?? "");
-  if (!loadOwned(req, type, runId)) return bad(res, "Run not found.", 404);
-  res.json({ shares: listShares({ type, runId }) });
+  if (!(await loadOwned(req, type, runId))) return bad(res, "Run not found.", 404);
+  res.json({ shares: await listShares({ type, runId }) });
 });
 
-router.delete("/shares/:token", (req, res) => {
-  const share = getShare(req.params.token);
-  if (!share || !loadOwned(req, share.type, share.runId)) return bad(res, "Share not found.", 404);
-  deleteShare(share.token);
+router.delete("/shares/:token", async (req, res) => {
+  const share = await getShare(req.params.token);
+  if (!share || !(await loadOwned(req, share.type, share.runId))) return bad(res, "Share not found.", 404);
+  await deleteShare(share.token);
   res.json({ ok: true });
 });
 
@@ -69,10 +71,10 @@ function imageUrl(token, file) {
   return file ? `/api/public/shares/${token}/images/${encodeURIComponent(file)}` : null;
 }
 
-function publicReport(share) {
+async function publicReport(share) {
   if (share.type === "monitor-run") {
-    const run = monitorStore.getRun(share.runId);
-    const monitor = run ? monitorStore.getMonitor(run.monitorId) : null;
+    const run = await monitorStore.getRun(share.runId);
+    const monitor = run ? await monitorStore.getMonitor(run.monitorId) : null;
     if (!run || !monitor) return null;
     return {
       type: share.type,
@@ -99,8 +101,8 @@ function publicReport(share) {
       })),
     };
   }
-  const run = testStore.getRun(share.runId);
-  const test = run ? testStore.getTest(run.testId) : null;
+  const run = await testStore.getRun(share.runId);
+  const test = run ? await testStore.getTest(run.testId) : null;
   if (!run || !test) return null;
   return {
     type: share.type,
@@ -126,38 +128,35 @@ function publicReport(share) {
   };
 }
 
-function allowedFiles(share) {
+/** The blob keys a share may serve: only images the shared run references. */
+async function allowedKeys(share) {
   if (share.type === "monitor-run") {
-    const run = monitorStore.getRun(share.runId);
-    if (!run) return { dirOf: null, files: new Set() };
+    const run = await monitorStore.getRun(share.runId);
+    if (!run) return new Map();
     const files = run.results.flatMap((r) => [r.screenshotFile, r.diffFile, r.diffFile ? r.baselineFile : null]).filter(Boolean);
-    return { path: (f) => monitorStore.imagePath(run.monitorId, f), files: new Set(files) };
+    return new Map(files.map((f) => [f, monitorStore.imageKey(run.monitorId, f)]));
   }
-  const run = testStore.getRun(share.runId);
-  if (!run) return { files: new Set() };
-  return { path: (f) => testStore.imagePath(run.testId, f), files: new Set(run.steps.map((s) => s.screenshot).filter(Boolean)) };
+  const run = await testStore.getRun(share.runId);
+  if (!run) return new Map();
+  const files = run.steps.map((s) => s.screenshot).filter(Boolean);
+  return new Map(files.map((f) => [f, testStore.imageKey(run.testId, f)]));
 }
 
-router.get("/public/shares/:token", (req, res) => {
-  const share = getShare(req.params.token);
-  const report = share ? publicReport(share) : null;
+router.get("/public/shares/:token", async (req, res) => {
+  const share = await getShare(req.params.token);
+  const report = share ? await publicReport(share) : null;
   if (!report) return bad(res, "This link has expired or was removed.", 404);
-  countView(share.token);
+  await countView(share.token);
   res.set("Cache-Control", "no-store");
   res.json({ report, sharedAt: share.createdAt, expiresAt: share.expiresAt });
 });
 
-router.get("/public/shares/:token/images/:file", (req, res) => {
-  const share = getShare(req.params.token);
+router.get("/public/shares/:token/images/:file", async (req, res) => {
+  const share = await getShare(req.params.token);
   if (!share) return bad(res, "Not found.", 404);
-  const { path: toPath, files } = allowedFiles(share);
-  // Baseline files can be replaced later; only serve files the run still references.
-  if (!files.has(req.params.file) || !toPath) return bad(res, "Not found.", 404);
-  const p = toPath(req.params.file);
-  if (!p) return bad(res, "Not found.", 404);
-  res.sendFile(p, { headers: { "Cache-Control": "public, max-age=3600" } }, (err) => {
-    if (err && !res.headersSent) res.status(404).json({ error: "Image not found." });
-  });
+  const key = (await allowedKeys(share)).get(req.params.file);
+  if (!key) return bad(res, "Not found.", 404);
+  await sendBlob(res, key, "public, max-age=3600");
 });
 
 export default router;

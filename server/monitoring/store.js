@@ -1,16 +1,27 @@
 /**
- * JSON-file storage for visual monitors, baselines and runs.
- * Images are stored as PNG files under data/monitoring/<monitorId>/.
+ * Storage for visual monitors, baselines and runs (Postgres or JSON files, see ../storage).
+ * Images are blobs keyed "monitoring/<monitorId>/<file>.png".
  */
-import fs from "fs";
-import path from "path";
 import { randomBytes, randomUUID } from "crypto";
-import { fileURLToPath } from "url";
+import { collection } from "../storage/collection.js";
+import { blobToLocalFile, getBlob, putBlob, removeBlobFolder, removeBlobs } from "../storage/blobs.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const MONITOR_DATA_DIR = path.join(__dirname, "..", "..", "data", "monitoring");
-const DB_PATH = path.join(MONITOR_DATA_DIR, "monitors.json");
 const MAX_RUNS_PER_MONITOR = 30;
+/** Runs with no progress for this long are treated as crashed. */
+export const STALE_RUN_MS = 20 * 60_000;
+
+const monitors = collection("monitors", {
+  file: "monitoring/monitors.json",
+  key: "monitors",
+  userField: "userId",
+  sortField: "createdAt",
+});
+const runs = collection("monitor_runs", {
+  file: "monitoring/monitors.json",
+  key: "runs",
+  parentField: "monitorId",
+  sortField: "startedAt",
+});
 
 const IOS_UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
@@ -40,49 +51,30 @@ export const SCHEDULES = {
   daily: 24 * 60 * 60_000,
 };
 
-fs.mkdirSync(MONITOR_DATA_DIR, { recursive: true });
 
-function readDb() {
-  if (!fs.existsSync(DB_PATH)) return { monitors: [], runs: [] };
-  try {
-    const data = JSON.parse(fs.readFileSync(DB_PATH, "utf8"));
-    return { monitors: data.monitors ?? [], runs: data.runs ?? [] };
-  } catch {
-    return { monitors: [], runs: [] };
-  }
+export function imageKey(monitorId, file) {
+  if (!/^[\w-]+$/.test(String(monitorId)) || !/^[\w.-]+\.png$/.test(String(file))) return null;
+  return `monitoring/${monitorId}/${file}`;
 }
 
-function writeDb(data) {
-  const tmp = `${DB_PATH}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
-  fs.renameSync(tmp, DB_PATH);
-}
-
-export function monitorDir(monitorId) {
-  const dir = path.join(MONITOR_DATA_DIR, monitorId);
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
-}
-
-/** Resolve a stored image file name safely inside the monitor's folder. */
-export function imagePath(monitorId, file) {
-  if (!/^[\w-]+$/.test(monitorId) || !/^[\w.-]+\.png$/.test(file)) return null;
-  return path.join(MONITOR_DATA_DIR, monitorId, file);
-}
-
-export function saveImage(monitorId, file, buffer) {
-  fs.writeFileSync(path.join(monitorDir(monitorId), file), buffer);
+export async function saveImage(monitorId, file, buffer) {
+  await putBlob(imageKey(monitorId, file), buffer);
   return file;
 }
 
-export function readImage(monitorId, file) {
-  const p = file ? imagePath(monitorId, file) : null;
-  return p && fs.existsSync(p) ? fs.readFileSync(p) : null;
+export async function readImage(monitorId, file) {
+  const key = file ? imageKey(monitorId, file) : null;
+  return key ? getBlob(key) : null;
 }
 
-function removeImage(monitorId, file) {
-  const p = file ? imagePath(monitorId, file) : null;
-  if (p && fs.existsSync(p)) fs.unlinkSync(p);
+/** Local file path for an image (for the Claude CLI). */
+export async function imageFile(monitorId, file) {
+  const key = file ? imageKey(monitorId, file) : null;
+  return key ? blobToLocalFile(key) : null;
+}
+
+async function removeImages(monitorId, files) {
+  await removeBlobs(files.filter(Boolean).map((f) => imageKey(monitorId, f)).filter(Boolean));
 }
 
 export function resultKey(url, viewport) {
@@ -129,17 +121,15 @@ function normalizeMonitorInput(input, existing = {}) {
   };
 }
 
-export function listMonitors(userId) {
-  const db = readDb();
-  return db.monitors.filter((m) => !userId || !m.userId || m.userId === userId);
+export async function listMonitors(userId) {
+  return monitors.list({ userId, order: "asc" });
 }
 
-export function getMonitor(id) {
-  return readDb().monitors.find((m) => m.id === id) ?? null;
+export async function getMonitor(id) {
+  return id ? monitors.get(id) : null;
 }
 
-export function createMonitor(input, userId = null) {
-  const db = readDb();
+export async function createMonitor(input, userId = null) {
   const now = new Date().toISOString();
   const monitor = {
     id: randomUUID(),
@@ -154,75 +144,64 @@ export function createMonitor(input, userId = null) {
     nextRunAt: null,
   };
   monitor.nextRunAt = computeNextRunAt(monitor.schedule);
-  db.monitors.push(monitor);
-  writeDb(db);
-  return monitor;
+  return monitors.insert(monitor);
 }
 
-export function updateMonitor(id, input) {
-  const db = readDb();
-  const monitor = db.monitors.find((m) => m.id === id);
-  if (!monitor) return null;
-  const prevSchedule = monitor.schedule;
-  Object.assign(monitor, normalizeMonitorInput(input, monitor), { updatedAt: new Date().toISOString() });
-  if (monitor.schedule !== prevSchedule || !monitor.nextRunAt) {
-    monitor.nextRunAt = computeNextRunAt(monitor.schedule);
-  }
-  writeDb(db);
-  return monitor;
+export async function updateMonitor(id, input) {
+  const current = await monitors.get(id);
+  if (!current) return null;
+  const normalized = normalizeMonitorInput(input, current); // validate before locking
+  return monitors.update(id, (m) => {
+    const next = { ...normalized, updatedAt: new Date().toISOString() };
+    if (normalized.schedule !== m.schedule || !m.nextRunAt) next.nextRunAt = computeNextRunAt(normalized.schedule);
+    return next;
+  });
 }
 
-export function deleteMonitor(id) {
-  const db = readDb();
-  const exists = db.monitors.some((m) => m.id === id);
-  if (!exists) return false;
-  db.monitors = db.monitors.filter((m) => m.id !== id);
-  db.runs = db.runs.filter((r) => r.monitorId !== id);
-  writeDb(db);
-  fs.rmSync(path.join(MONITOR_DATA_DIR, id), { recursive: true, force: true });
+export async function deleteMonitor(id) {
+  if (!(await monitors.remove(id))) return false;
+  await runs.removeMany({ parentId: id });
+  await removeBlobFolder(`monitoring/${id}`);
   return true;
 }
 
-export function markMonitorRun(id, runId) {
-  const db = readDb();
-  const monitor = db.monitors.find((m) => m.id === id);
-  if (!monitor) return;
-  monitor.lastRunAt = new Date().toISOString();
-  monitor.lastRunId = runId;
-  monitor.nextRunAt = computeNextRunAt(monitor.schedule);
-  writeDb(db);
+export async function markMonitorRun(id, runId) {
+  await monitors.update(id, (m) => ({
+    lastRunAt: new Date().toISOString(),
+    lastRunId: runId,
+    nextRunAt: computeNextRunAt(m.schedule),
+  }));
 }
 
-/** Point a baseline at an image file; old baseline images are deleted once unused. */
-export function setBaseline(monitorId, key, { file, runId, width, height }) {
-  const db = readDb();
-  const monitor = db.monitors.find((m) => m.id === monitorId);
-  if (!monitor) return null;
-  const baselineFile = `baseline-${randomUUID()}.png`;
-  const source = readImage(monitorId, file);
+/** Copy a run screenshot to a new baseline image; the old baseline image is deleted. */
+export async function setBaseline(monitorId, key, { file, runId, width, height }) {
+  const source = await readImage(monitorId, file);
   if (!source) return null;
-  saveImage(monitorId, baselineFile, source);
-  const old = monitor.baselines[key];
-  monitor.baselines[key] = {
-    file: baselineFile,
-    runId,
-    width,
-    height,
-    approvedAt: new Date().toISOString(),
-  };
-  writeDb(db);
-  if (old?.file) removeImage(monitorId, old.file);
-  return monitor.baselines[key];
+  const baselineFile = `baseline-${randomUUID()}.png`;
+  await saveImage(monitorId, baselineFile, source);
+  let old = null;
+  const entry = { file: baselineFile, runId, width, height, approvedAt: new Date().toISOString() };
+  const updated = await monitors.update(monitorId, (m) => {
+    old = m.baselines?.[key] ?? null;
+    return { baselines: { ...(m.baselines ?? {}), [key]: entry } };
+  });
+  if (!updated) {
+    await removeImages(monitorId, [baselineFile]);
+    return null;
+  }
+  if (old?.file) await removeImages(monitorId, [old.file]);
+  return entry;
 }
 
-export function createRun(monitor, trigger, extra = {}) {
-  const db = readDb();
+export async function createRun(monitor, trigger, extra = {}) {
+  const now = new Date().toISOString();
   const run = {
     id: randomUUID(),
     monitorId: monitor.id,
     trigger,
     status: "running",
-    startedAt: new Date().toISOString(),
+    startedAt: now,
+    updatedAt: now,
     finishedAt: null,
     progress: { done: 0, total: monitor.urls.length * monitor.viewports.length, message: "Queued" },
     results: [],
@@ -231,62 +210,62 @@ export function createRun(monitor, trigger, extra = {}) {
     error: null,
     ...extra,
   };
-  db.runs.push(run);
+  await runs.insert(run);
 
   // Keep the newest runs only and delete their images.
-  const monitorRuns = db.runs
-    .filter((r) => r.monitorId === monitor.id)
-    .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
-  const excess = monitorRuns.length - MAX_RUNS_PER_MONITOR;
-  if (excess > 0) {
-    const drop = new Set(monitorRuns.slice(0, excess).map((r) => r.id));
-    for (const r of monitorRuns.slice(0, excess)) {
-      for (const res of r.results ?? []) {
-        removeImage(monitor.id, res.screenshotFile);
-        removeImage(monitor.id, res.diffFile);
-      }
-    }
-    db.runs = db.runs.filter((r) => !drop.has(r.id));
+  const all = await runs.list({ parentId: monitor.id, order: "desc" });
+  const drop = all.slice(MAX_RUNS_PER_MONITOR);
+  if (drop.length) {
+    await runs.removeMany({ ids: drop.map((r) => r.id) });
+    await removeImages(
+      monitor.id,
+      drop.flatMap((r) => (r.results ?? []).flatMap((res) => [res.screenshotFile, res.diffFile])),
+    );
   }
-
-  writeDb(db);
   return run;
 }
 
-export function updateRun(runId, patch) {
-  const db = readDb();
-  const run = db.runs.find((r) => r.id === runId);
-  if (!run) return null;
-  Object.assign(run, typeof patch === "function" ? patch(run) : patch);
-  writeDb(db);
-  return run;
+/** patch: object or (run) => object. Also refreshes updatedAt (the run's heartbeat). */
+export async function updateRun(runId, patch) {
+  return runs.update(runId, (run) => ({
+    ...(typeof patch === "function" ? patch(run) : patch),
+    updatedAt: new Date().toISOString(),
+  }));
 }
 
-export function getRun(runId) {
-  return readDb().runs.find((r) => r.id === runId) ?? null;
+export async function getRun(runId) {
+  return runId ? runs.get(runId) : null;
 }
 
-export function listRuns(monitorId) {
-  return readDb()
-    .runs.filter((r) => r.monitorId === monitorId)
-    .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+export async function listRuns(monitorId, { limit } = {}) {
+  return runs.list({ parentId: monitorId, order: "desc", limit });
 }
 
-export function previousFinishedRun(monitorId, beforeRunId) {
-  return listRuns(monitorId).find((r) => r.id !== beforeRunId && r.status !== "running") ?? null;
+export async function latestRun(monitorId) {
+  return (await runs.list({ parentId: monitorId, order: "desc", limit: 1 }))[0] ?? null;
 }
 
-/** Runs left "running" by a crashed or restarted server. */
-export function failStaleRuns() {
-  const db = readDb();
-  let changed = false;
-  for (const run of db.runs) {
-    if (run.status === "running") {
-      run.status = "error";
-      run.error = "Server restarted while this run was in progress.";
-      run.finishedAt = new Date().toISOString();
-      changed = true;
-    }
+export async function previousFinishedRun(monitorId, beforeRunId) {
+  return (await listRuns(monitorId)).find((r) => r.id !== beforeRunId && r.status !== "running") ?? null;
+}
+
+/**
+ * Mark runs that will never finish as errors.
+ * all=true (single process start-up): every "running" run. Otherwise only runs with no heartbeat for STALE_RUN_MS.
+ */
+export async function failStaleRuns({ all = false } = {}) {
+  const cutoff = Date.now() - STALE_RUN_MS;
+  for (const m of await monitors.list()) {
+    const latest = await latestRun(m.id);
+    if (!latest || latest.status !== "running") continue;
+    const beat = new Date(latest.updatedAt ?? latest.startedAt).getTime();
+    if (!all && beat > cutoff) continue;
+    await runs.update(latest.id, {
+      status: "error",
+      error: all ? "Server restarted while this run was in progress." : "This run stopped responding and was cancelled.",
+      finishedAt: new Date().toISOString(),
+    });
   }
-  if (changed) writeDb(db);
 }
+
+export { monitors as monitorCollection, runs as monitorRunCollection };

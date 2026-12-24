@@ -60,11 +60,15 @@ export function scoreFrom(components, weights = WEIGHTS) {
   return weight ? Math.round((total / weight) * 100) : null;
 }
 
-export function healthSummary(userId, days = 14) {
-  const monitors = listMonitors(userId);
-  const tests = listTests(userId);
-  const monitorRuns = monitors.map((m) => listMonitorRuns(m.id));
-  const testRuns = tests.map((t) => listTestRuns(t.id));
+const localDate = (d) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+export async function healthSummary(userId, days = 14) {
+  const [monitors, tests] = await Promise.all([listMonitors(userId), listTests(userId)]);
+  const [monitorRuns, testRuns] = await Promise.all([
+    Promise.all(monitors.map((m) => listMonitorRuns(m.id))),
+    Promise.all(tests.map((t) => listTestRuns(t.id))),
+  ]);
 
   const now = Date.now();
   const components = componentsAt(monitorRuns, testRuns, now);
@@ -74,7 +78,7 @@ export function healthSummary(userId, days = 14) {
     end.setHours(23, 59, 59, 999);
     const asOf = Math.min(end.getTime(), now);
     const score = scoreFrom(componentsAt(monitorRuns, testRuns, asOf));
-    history.push({ date: end.toISOString().slice(0, 10), score });
+    history.push({ date: localDate(end), score });
   }
 
   const failingTests = tests

@@ -2,7 +2,7 @@
  * Looks at a site and proposes plain-English tests for its main user journeys
  * (sign in, sign up, search, navigation, contact form).
  */
-import { launchBrowser, preparePage } from "../puppeteerUtils.js";
+import { gotoSettled, launchChromium, newDevicePage } from "../browser/playwright.js";
 import { aiProvider, askClaude } from "../ai/claude.js";
 
 const MAX_NAV_LINKS = 6;
@@ -76,9 +76,7 @@ function analyzePageInBrowser() {
 }
 
 async function visit(page, url) {
-  await page.goto(url, { waitUntil: "networkidle2", timeout: 25000 }).catch(async () => {
-    await page.goto(url, { waitUntil: "load", timeout: 25000 }).catch(() => {});
-  });
+  await gotoSettled(page, url, 25_000).catch(() => {});
   await new Promise((r) => setTimeout(r, 600));
   return page.evaluate(analyzePageInBrowser);
 }
@@ -241,11 +239,10 @@ async function journeysWithAi(pages, ruleJourneys) {
 
 /** @returns {{ journeys: object[], source: "ai"|"rules", warning?: string, pages: number }} */
 export async function discoverJourneys(startUrl, { useAi = true } = {}) {
-  const browser = await launchBrowser();
+  const browser = await launchChromium();
   const pages = [];
   try {
-    const page = await browser.newPage();
-    await preparePage(page);
+    const page = await newDevicePage(browser, "desktop");
     const home = await visit(page, startUrl);
     pages.push(home);
 

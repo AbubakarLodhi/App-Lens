@@ -11,13 +11,15 @@ import {
   deleteMonitor,
   getMonitor,
   getRun,
-  imagePath,
+  imageKey,
   listMonitors,
   listRuns,
   setBaseline,
   updateRun,
   updateMonitor,
 } from "../monitoring/store.js";
+import { sendBlob } from "../storage/blobs.js";
+import { queueInfo } from "../queue/jobs.js";
 
 const router = Router();
 
@@ -34,12 +36,12 @@ function canAccess(req, monitor) {
   return !monitor.userId || !userId || monitor.userId === userId;
 }
 
-function publicMonitor(m, req) {
+async function publicMonitor(m, req) {
   const { hookToken, ...rest } = m;
   const base = `${req.protocol}://${req.get("host")}`;
   return {
     ...rest,
-    busy: isMonitorBusy(m.id),
+    busy: await isMonitorBusy(m.id),
     baselineCount: Object.keys(m.baselines ?? {}).length,
     deployHookUrl: `${base}/api/monitor/hooks/${m.id}/${hookToken}`,
   };
@@ -58,63 +60,66 @@ router.get("/monitor/meta", (_req, res) => {
     viewports: Object.entries(VIEWPORTS).map(([id, v]) => ({ id, label: v.label, width: v.width, height: v.height })),
     schedules: Object.keys(SCHEDULES),
     aiProvider: aiProvider(),
+    backend: queueInfo(),
   });
 });
 
-router.get("/monitor/monitors", (req, res) => {
+router.get("/monitor/monitors", async (req, res) => {
   const userId = userIdFrom(req);
-  const monitors = listMonitors(userId).map((m) => {
-    const runs = listRuns(m.id);
-    return { ...publicMonitor(m, req), lastRun: runs[0] ? runSummary(runs[0]) : null };
-  });
+  const monitors = await Promise.all(
+    (await listMonitors(userId)).map(async (m) => {
+      const [latest] = await listRuns(m.id, { limit: 1 });
+      return { ...(await publicMonitor(m, req)), lastRun: latest ? runSummary(latest) : null };
+    }),
+  );
   res.json({ monitors });
 });
 
-router.post("/monitor/monitors", (req, res) => {
+router.post("/monitor/monitors", async (req, res) => {
   try {
-    const monitor = createMonitor(req.body ?? {}, userIdFrom(req));
-    res.status(201).json({ monitor: publicMonitor(monitor, req) });
+    const monitor = await createMonitor(req.body ?? {}, userIdFrom(req));
+    res.status(201).json({ monitor: await publicMonitor(monitor, req) });
   } catch (err) {
     bad(res, err);
   }
 });
 
-router.patch("/monitor/monitors/:id", (req, res) => {
-  const existing = getMonitor(req.params.id);
+router.patch("/monitor/monitors/:id", async (req, res) => {
+  const existing = await getMonitor(req.params.id);
   if (!canAccess(req, existing)) return bad(res, "Monitor not found.", 404);
   try {
-    res.json({ monitor: publicMonitor(updateMonitor(existing.id, req.body ?? {}), req) });
+    res.json({ monitor: await publicMonitor(await updateMonitor(existing.id, req.body ?? {}), req) });
   } catch (err) {
     bad(res, err);
   }
 });
 
-router.delete("/monitor/monitors/:id", (req, res) => {
-  const existing = getMonitor(req.params.id);
+router.delete("/monitor/monitors/:id", async (req, res) => {
+  const existing = await getMonitor(req.params.id);
   if (!canAccess(req, existing)) return bad(res, "Monitor not found.", 404);
-  if (isMonitorBusy(existing.id)) return bad(res, "Wait for the current run to finish.", 409);
-  deleteMonitor(existing.id);
+  if (await isMonitorBusy(existing.id)) return bad(res, "Wait for the current run to finish.", 409);
+  await deleteMonitor(existing.id);
   res.json({ ok: true });
 });
 
-router.post("/monitor/monitors/:id/run", (req, res) => {
-  const existing = getMonitor(req.params.id);
+router.post("/monitor/monitors/:id/run", async (req, res) => {
+  const existing = await getMonitor(req.params.id);
   if (!canAccess(req, existing)) return bad(res, "Monitor not found.", 404);
   try {
-    res.status(202).json({ run: runSummary(enqueueRun(existing.id, "manual")) });
+    res.status(202).json({ run: runSummary(await enqueueRun(existing.id, "manual")) });
   } catch (err) {
     bad(res, err, 409);
   }
 });
 
-router.get("/monitor/monitors/:id/runs", (req, res) => {
-  const existing = getMonitor(req.params.id);
+router.get("/monitor/monitors/:id/runs", async (req, res) => {
+  const existing = await getMonitor(req.params.id);
   if (!canAccess(req, existing)) return bad(res, "Monitor not found.", 404);
-  res.json({ runs: listRuns(existing.id).map(runSummary) });
+  res.json({ runs: (await listRuns(existing.id)).map(runSummary) });
 });
 
 router.post("/monitor/monitors/:id/test-alert", async (req, res) => {
-  const existing = getMonitor(req.params.id);
+  const existing = await getMonitor(req.params.id);
   if (!canAccess(req, existing)) return bad(res, "Monitor not found.", 404);
   if (!existing.webhookUrl) return bad(res, "Add a webhook URL first.");
   const fake = {
@@ -128,16 +133,16 @@ router.post("/monitor/monitors/:id/test-alert", async (req, res) => {
   res.json({ ok: true });
 });
 
-router.get("/monitor/runs/:runId", (req, res) => {
-  const run = getRun(req.params.runId);
-  if (!run || !canAccess(req, getMonitor(run.monitorId))) return bad(res, "Run not found.", 404);
+router.get("/monitor/runs/:runId", async (req, res) => {
+  const run = await getRun(req.params.runId);
+  if (!run || !canAccess(req, await getMonitor(run.monitorId))) return bad(res, "Run not found.", 404);
   res.json({ run });
 });
 
 /** Accept results as the new baseline. Body: { keys?: string[] } (default: all changed/new). */
-router.post("/monitor/runs/:runId/approve", (req, res) => {
-  const run = getRun(req.params.runId);
-  const monitor = run ? getMonitor(run.monitorId) : null;
+router.post("/monitor/runs/:runId/approve", async (req, res) => {
+  const run = await getRun(req.params.runId);
+  const monitor = run ? await getMonitor(run.monitorId) : null;
   if (!run || !canAccess(req, monitor)) return bad(res, "Run not found.", 404);
   if (run.status === "running") return bad(res, "Run is still in progress.", 409);
 
@@ -146,7 +151,7 @@ router.post("/monitor/runs/:runId/approve", (req, res) => {
   for (const r of run.results) {
     if (!r.screenshotFile) continue;
     if (keys ? !keys.has(r.key) : !["changed", "new"].includes(r.status)) continue;
-    const saved = setBaseline(monitor.id, r.key, {
+    const saved = await setBaseline(monitor.id, r.key, {
       file: r.screenshotFile,
       runId: run.id,
       width: r.width,
@@ -154,7 +159,7 @@ router.post("/monitor/runs/:runId/approve", (req, res) => {
     });
     if (saved) approved.push(r.key);
   }
-  const updated = updateRun(run.id, (cur) => ({
+  const updated = await updateRun(run.id, (cur) => ({
     results: cur.results.map((r) =>
       approved.includes(r.key) ? { ...r, review: "approved", reviewedAt: new Date().toISOString() } : r,
     ),
@@ -163,13 +168,13 @@ router.post("/monitor/runs/:runId/approve", (req, res) => {
 });
 
 /** Mark a result as a bug (keeps the old baseline). Body: { key, note? } */
-router.post("/monitor/runs/:runId/reject", (req, res) => {
-  const run = getRun(req.params.runId);
-  if (!run || !canAccess(req, getMonitor(run.monitorId))) return bad(res, "Run not found.", 404);
+router.post("/monitor/runs/:runId/reject", async (req, res) => {
+  const run = await getRun(req.params.runId);
+  if (!run || !canAccess(req, await getMonitor(run.monitorId))) return bad(res, "Run not found.", 404);
   const key = req.body?.key;
   if (!run.results.some((r) => r.key === key)) return bad(res, "Unknown result key.");
   const note = typeof req.body?.note === "string" ? req.body.note.slice(0, 500) : "";
-  const updated = updateRun(run.id, (cur) => ({
+  const updated = await updateRun(run.id, (cur) => ({
     results: cur.results.map((r) =>
       r.key === key ? { ...r, review: "bug", reviewNote: note, reviewedAt: new Date().toISOString() } : r,
     ),
@@ -178,8 +183,8 @@ router.post("/monitor/runs/:runId/reject", (req, res) => {
 });
 
 router.post("/monitor/runs/:runId/analyze", async (req, res) => {
-  const run = getRun(req.params.runId);
-  if (!run || !canAccess(req, getMonitor(run.monitorId))) return bad(res, "Run not found.", 404);
+  const run = await getRun(req.params.runId);
+  if (!run || !canAccess(req, await getMonitor(run.monitorId))) return bad(res, "Run not found.", 404);
   try {
     res.json({ run: await reanalyzeRun(run.id) });
   } catch (err) {
@@ -188,8 +193,8 @@ router.post("/monitor/runs/:runId/analyze", async (req, res) => {
 });
 
 /** Deploy hook: POST from CI after a deploy to trigger a run. */
-router.post("/monitor/hooks/:id/:token", (req, res) => {
-  const monitor = getMonitor(req.params.id);
+router.post("/monitor/hooks/:id/:token", async (req, res) => {
+  const monitor = await getMonitor(req.params.id);
   const a = Buffer.from(String(req.params.token));
   const b = Buffer.from(String(monitor?.hookToken ?? ""));
   if (!monitor || a.length !== b.length || !timingSafeEqual(a, b)) {
@@ -197,7 +202,7 @@ router.post("/monitor/hooks/:id/:token", (req, res) => {
   }
   try {
     const baseUrl = typeof req.body?.baseUrl === "string" && /^https?:\/\//.test(req.body.baseUrl) ? req.body.baseUrl : null;
-    const run = enqueueRun(monitor.id, "deploy", { baseUrl });
+    const run = await enqueueRun(monitor.id, "deploy", { baseUrl });
     res.status(202).json({ runId: run.id });
   } catch (err) {
     bad(res, err, 409);
@@ -205,12 +210,10 @@ router.post("/monitor/hooks/:id/:token", (req, res) => {
 });
 
 /** Images are addressed by unguessable file names (UUIDs), so <img> tags can load them. */
-router.get("/monitor/images/:monitorId/:file", (req, res) => {
-  const p = imagePath(req.params.monitorId, req.params.file);
-  if (!p) return bad(res, "Invalid image path.");
-  res.sendFile(p, { headers: { "Cache-Control": "private, max-age=86400" } }, (err) => {
-    if (err && !res.headersSent) res.status(404).json({ error: "Image not found." });
-  });
+router.get("/monitor/images/:monitorId/:file", async (req, res) => {
+  const key = imageKey(req.params.monitorId, req.params.file);
+  if (!key) return bad(res, "Invalid image path.");
+  await sendBlob(res, key);
 });
 
 export default router;

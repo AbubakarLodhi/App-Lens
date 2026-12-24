@@ -10,7 +10,7 @@ const REF_ATTR = "data-applens-ref";
 const MATCH_THRESHOLD = 0.55;
 
 /** Runs in the page: tags visible candidates with data-applens-ref and describes them. */
-function collectCandidatesInPage(refAttr, includeText) {
+function collectCandidatesInPage({ refAttr, includeText }) {
   document.querySelectorAll(`[${refAttr}]`).forEach((el) => el.removeAttribute(refAttr));
   const selector = [
     "a[href]", "button", "input:not([type=hidden])", "select", "textarea", "label", "summary",
@@ -73,7 +73,7 @@ function collectCandidatesInPage(refAttr, includeText) {
 }
 
 export async function collectCandidates(page, { includeText = false } = {}) {
-  return page.evaluate(collectCandidatesInPage, REF_ATTR, includeText);
+  return page.evaluate(collectCandidatesInPage, { refAttr: REF_ATTR, includeText });
 }
 
 /** Compact list for prompts (planner and healing). */

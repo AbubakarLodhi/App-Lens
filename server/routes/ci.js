@@ -4,7 +4,7 @@ import * as monitorStore from "../monitoring/store.js";
 import * as testStore from "../nlTests/store.js";
 import { enqueueRun } from "../monitoring/runner.js";
 import { enqueueTestRun } from "../nlTests/executor.js";
-import { createShare } from "../shares/store.js";
+import { createShare, deleteShare } from "../shares/store.js";
 import { appPublicUrl } from "../shared/webhook.js";
 import { createBatch, createToken, deleteToken, getBatch, listTokens, updateBatch, verifyCiToken } from "../ci/store.js";
 
@@ -25,25 +25,24 @@ const bad = (res, err, code = 400) =>
 
 /* ---------- Token management (signed-in users) ---------- */
 
-router.get("/ci/tokens", (req, res) => {
-  res.json({ tokens: listTokens(userIdFrom(req)) });
+router.get("/ci/tokens", async (req, res) => {
+  res.json({ tokens: await listTokens(userIdFrom(req)) });
 });
 
-router.post("/ci/tokens", (req, res) => {
-  const { token, plain } = createToken(req.body?.name, userIdFrom(req));
-  const { hash: _h, ...publicToken } = token;
-  res.status(201).json({ token: publicToken, secret: plain });
+router.post("/ci/tokens", async (req, res) => {
+  const { token, plain } = await createToken(req.body?.name, userIdFrom(req));
+  res.status(201).json({ token, secret: plain });
 });
 
-router.delete("/ci/tokens/:id", (req, res) => {
-  if (!deleteToken(req.params.id, userIdFrom(req))) return bad(res, "Token not found.", 404);
+router.delete("/ci/tokens/:id", async (req, res) => {
+  if (!(await deleteToken(req.params.id, userIdFrom(req)))) return bad(res, "Token not found.", 404);
   res.json({ ok: true });
 });
 
 /* ---------- CI runs (CI token) ---------- */
 
-function requireCi(req, res) {
-  const token = verifyCiToken(bearer(req));
+async function requireCi(req, res) {
+  const token = await verifyCiToken(bearer(req));
   if (!token) {
     bad(res, "Missing or invalid CI token. Send 'Authorization: Bearer alci_…'.", 401);
     return null;
@@ -61,20 +60,20 @@ function pick(list, wanted) {
  * Start a batch. Body: { monitors?: "all"|ids|names, tests?: "all"|ids|names, baseUrl?, repo?, sha?, pr?, ref? }
  * Defaults to all monitors and tests owned by the token's user.
  */
-router.post("/ci/runs", (req, res) => {
-  const token = requireCi(req, res);
+router.post("/ci/runs", async (req, res) => {
+  const token = await requireCi(req, res);
   if (!token) return;
   const body = req.body ?? {};
   const baseUrl = typeof body.baseUrl === "string" && /^https?:\/\//.test(body.baseUrl) ? body.baseUrl : null;
-  const monitors = body.monitors === "none" ? [] : pick(monitorStore.listMonitors(token.userId), body.monitors);
-  const tests = body.tests === "none" ? [] : pick(testStore.listTests(token.userId), body.tests);
+  const monitors = body.monitors === "none" ? [] : pick(await monitorStore.listMonitors(token.userId), body.monitors);
+  const tests = body.tests === "none" ? [] : pick(await testStore.listTests(token.userId), body.tests);
   if (!monitors.length && !tests.length) return bad(res, "No monitors or tests matched. Create some in AppLens first.");
 
   const items = [];
   const errors = [];
   for (const m of monitors) {
     try {
-      const run = enqueueRun(m.id, "ci", { baseUrl });
+      const run = await enqueueRun(m.id, "ci", { baseUrl });
       items.push({ kind: "monitor", id: m.id, name: m.name, runId: run.id });
     } catch (err) {
       errors.push(`${m.name}: ${err.message}`);
@@ -82,13 +81,13 @@ router.post("/ci/runs", (req, res) => {
   }
   for (const t of tests) {
     try {
-      const run = enqueueTestRun(t.id, "ci", { baseUrl });
+      const run = await enqueueTestRun(t.id, "ci", { baseUrl });
       items.push({ kind: "test", id: t.id, name: t.name, runId: run.id });
     } catch (err) {
       errors.push(`${t.name}: ${err.message}`);
     }
   }
-  const batch = createBatch({
+  const batch = await createBatch({
     tokenId: token.id,
     userId: token.userId,
     baseUrl,
@@ -103,8 +102,8 @@ router.post("/ci/runs", (req, res) => {
   res.status(202).json({ batchId: batch.id, items: items.length, startErrors: errors });
 });
 
-function itemState(item) {
-  const run = item.kind === "monitor" ? monitorStore.getRun(item.runId) : testStore.getRun(item.runId);
+async function itemState(item) {
+  const run = item.kind === "monitor" ? await monitorStore.getRun(item.runId) : await testStore.getRun(item.runId);
   if (!run) return { ...item, status: "error", detail: "Run was removed." };
   let detail = "";
   if (item.kind === "monitor" && run.summary) {
@@ -147,30 +146,44 @@ function markdown(batch, states) {
   return lines.join("\n");
 }
 
-router.get("/ci/runs/:batchId", (req, res) => {
-  const token = requireCi(req, res);
+router.get("/ci/runs/:batchId", async (req, res) => {
+  const token = await requireCi(req, res);
   if (!token) return;
-  let batch = getBatch(req.params.batchId);
+  let batch = await getBatch(req.params.batchId);
   if (!batch || batch.tokenId !== token.id) return bad(res, "Batch not found.", 404);
 
-  let states = batch.items.map(itemState);
+  let states = await Promise.all(batch.items.map(itemState));
   const running = states.some((s) => s.status === "running");
 
   // When everything finished, create public report links once (30 days) for PR readers.
   if (!running && !batch.finishedAt) {
-    const items = batch.items.map((item) => {
-      const exists = item.kind === "monitor" ? monitorStore.getRun(item.runId) : testStore.getRun(item.runId);
-      if (!exists) return item;
-      const share = createShare({
+    const items = [];
+    for (const item of batch.items) {
+      const exists = item.kind === "monitor" ? await monitorStore.getRun(item.runId) : await testStore.getRun(item.runId);
+      if (!exists) {
+        items.push(item);
+        continue;
+      }
+      const share = await createShare({
         type: item.kind === "monitor" ? "monitor-run" : "test-run",
         runId: item.runId,
         userId: batch.userId,
         expiresInDays: 30,
       });
-      return { ...item, shareToken: share.token };
+      items.push({ ...item, shareToken: share.token });
+    }
+    // Only the first poll that sees the batch finished stores the links.
+    let won = false;
+    batch = await updateBatch(batch.id, (cur) => {
+      if (cur.finishedAt) return {};
+      won = true;
+      return { items, finishedAt: new Date().toISOString() };
     });
-    batch = updateBatch(batch.id, { items, finishedAt: new Date().toISOString() });
-    states = batch.items.map(itemState);
+    if (!won) {
+      // Another poll already finished it; drop our extra share links.
+      for (const it of items) if (it.shareToken) await deleteShare(it.shareToken);
+    }
+    states = await Promise.all(batch.items.map(itemState));
   }
 
   const failed = states.filter((s) => s.status === "failed" || s.status === "error").length;

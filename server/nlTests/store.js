@@ -1,50 +1,41 @@
 /**
- * JSON-file storage for plain-English tests and their runs.
- * Step screenshots live under data/nl-tests/<testId>/.
+ * Storage for plain-English tests and their runs (Postgres or JSON files, see ../storage).
+ * Step screenshots are blobs keyed "nl-tests/<testId>/<file>.jpg".
  */
-import fs from "fs";
-import path from "path";
 import { randomBytes, randomUUID } from "crypto";
-import { SCHEDULES, VIEWPORTS } from "../monitoring/store.js";
-import { fileURLToPath } from "url";
+import { SCHEDULES, STALE_RUN_MS, VIEWPORTS } from "../monitoring/store.js";
+import { collection } from "../storage/collection.js";
+import { blobToLocalFile, putBlob, removeBlobFolder, removeBlobs } from "../storage/blobs.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const NL_DATA_DIR = path.join(__dirname, "..", "..", "data", "nl-tests");
-const DB_PATH = path.join(NL_DATA_DIR, "tests.json");
 const MAX_RUNS_PER_TEST = 20;
 
-fs.mkdirSync(NL_DATA_DIR, { recursive: true });
+const tests = collection("nl_tests", {
+  file: "nl-tests/tests.json",
+  key: "tests",
+  userField: "userId",
+  sortField: "createdAt",
+});
+const runs = collection("nl_test_runs", {
+  file: "nl-tests/tests.json",
+  key: "runs",
+  parentField: "testId",
+  sortField: "startedAt",
+});
 
-function readDb() {
-  if (!fs.existsSync(DB_PATH)) return { tests: [], runs: [] };
-  try {
-    const d = JSON.parse(fs.readFileSync(DB_PATH, "utf8"));
-    return { tests: d.tests ?? [], runs: d.runs ?? [] };
-  } catch {
-    return { tests: [], runs: [] };
-  }
+export function imageKey(testId, file) {
+  if (!/^[\w-]+$/.test(String(testId)) || !/^[\w.-]+\.(png|jpg)$/.test(String(file))) return null;
+  return `nl-tests/${testId}/${file}`;
 }
 
-function writeDb(data) {
-  const tmp = `${DB_PATH}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
-  fs.renameSync(tmp, DB_PATH);
+export async function saveImage(testId, file, buffer) {
+  await putBlob(imageKey(testId, file), buffer);
+  return file;
 }
 
-export function testDir(testId) {
-  const dir = path.join(NL_DATA_DIR, testId);
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
-}
-
-export function imagePath(testId, file) {
-  if (!/^[\w-]+$/.test(testId) || !/^[\w.-]+\.(png|jpg)$/.test(file)) return null;
-  return path.join(NL_DATA_DIR, testId, file);
-}
-
-function removeImage(testId, file) {
-  const p = file ? imagePath(testId, file) : null;
-  if (p && fs.existsSync(p)) fs.unlinkSync(p);
+/** Local file path for an image (for the Claude CLI). */
+export async function imageFile(testId, file) {
+  const key = file ? imageKey(testId, file) : null;
+  return key ? blobToLocalFile(key) : null;
 }
 
 export function nextRunFrom(schedule, from = Date.now()) {
@@ -79,16 +70,15 @@ function normalizeInput(input, existing = {}) {
   };
 }
 
-export function listTests(userId) {
-  return readDb().tests.filter((t) => !userId || !t.userId || t.userId === userId);
+export async function listTests(userId) {
+  return tests.list({ userId, order: "asc" });
 }
 
-export function getTest(id) {
-  return readDb().tests.find((t) => t.id === id) ?? null;
+export async function getTest(id) {
+  return id ? tests.get(id) : null;
 }
 
-export function createTest(input, userId = null) {
-  const db = readDb();
+export async function createTest(input, userId = null) {
   const now = new Date().toISOString();
   const test = {
     id: randomUUID(),
@@ -105,47 +95,46 @@ export function createTest(input, userId = null) {
     hookToken: randomBytes(16).toString("hex"),
   };
   test.nextRunAt = nextRunFrom(test.schedule);
-  db.tests.push(test);
-  writeDb(db);
-  return test;
+  return tests.insert(test);
 }
 
-export function updateTest(id, patch) {
-  const db = readDb();
-  const test = db.tests.find((t) => t.id === id);
-  if (!test) return null;
-  if (typeof patch === "function") Object.assign(test, patch(test));
-  else {
-    const prevSchedule = test.schedule;
-    Object.assign(test, normalizeInput(patch, test));
-    if (test.schedule !== prevSchedule || (test.schedule !== "manual" && !test.nextRunAt)) {
-      test.nextRunAt = nextRunFrom(test.schedule);
-    }
+/** patch: user input (validated) or (test) => fields to set. */
+export async function updateTest(id, patch) {
+  let normalized = null;
+  if (typeof patch !== "function") {
+    const current = await tests.get(id);
+    if (!current) return null;
+    normalized = normalizeInput(patch, current); // validate before locking
   }
-  if (!test.hookToken) test.hookToken = randomBytes(16).toString("hex");
-  test.updatedAt = new Date().toISOString();
-  writeDb(db);
-  return test;
+  return tests.update(id, (test) => {
+    const next = typeof patch === "function" ? patch(test) : { ...normalized };
+    if (normalized) {
+      if (normalized.schedule !== test.schedule || (normalized.schedule !== "manual" && !test.nextRunAt)) {
+        next.nextRunAt = nextRunFrom(normalized.schedule);
+      }
+    }
+    if (!test.hookToken && !next.hookToken) next.hookToken = randomBytes(16).toString("hex");
+    next.updatedAt = new Date().toISOString();
+    return next;
+  });
 }
 
-export function deleteTest(id) {
-  const db = readDb();
-  if (!db.tests.some((t) => t.id === id)) return false;
-  db.tests = db.tests.filter((t) => t.id !== id);
-  db.runs = db.runs.filter((r) => r.testId !== id);
-  writeDb(db);
-  fs.rmSync(path.join(NL_DATA_DIR, id), { recursive: true, force: true });
+export async function deleteTest(id) {
+  if (!(await tests.remove(id))) return false;
+  await runs.removeMany({ parentId: id });
+  await removeBlobFolder(`nl-tests/${id}`);
   return true;
 }
 
-export function createRun(test, trigger = "manual", extra = {}) {
-  const db = readDb();
+export async function createRun(test, trigger = "manual", extra = {}) {
+  const now = new Date().toISOString();
   const run = {
     id: randomUUID(),
     testId: test.id,
     trigger,
     status: "running",
-    startedAt: new Date().toISOString(),
+    startedAt: now,
+    updatedAt: now,
     finishedAt: null,
     message: "Queued",
     steps: [],
@@ -156,50 +145,55 @@ export function createRun(test, trigger = "manual", extra = {}) {
     error: null,
     ...extra,
   };
-  db.runs.push(run);
-  const own = db.runs.filter((r) => r.testId === test.id).sort((a, b) => a.startedAt.localeCompare(b.startedAt));
-  const excess = own.length - MAX_RUNS_PER_TEST;
-  if (excess > 0) {
-    const drop = own.slice(0, excess);
-    for (const r of drop) for (const s of r.steps ?? []) removeImage(test.id, s.screenshot);
-    const ids = new Set(drop.map((r) => r.id));
-    db.runs = db.runs.filter((r) => !ids.has(r.id));
+  await runs.insert(run);
+  const all = await runs.list({ parentId: test.id, order: "desc" });
+  const drop = all.slice(MAX_RUNS_PER_TEST);
+  if (drop.length) {
+    await runs.removeMany({ ids: drop.map((r) => r.id) });
+    await removeBlobs(drop.flatMap((r) => (r.steps ?? []).map((s) => (s.screenshot ? imageKey(test.id, s.screenshot) : null))).filter(Boolean));
   }
-  const t = db.tests.find((x) => x.id === test.id);
-  if (t) {
-    t.lastRunId = run.id;
-    t.lastRunAt = run.startedAt;
-    t.nextRunAt = nextRunFrom(t.schedule ?? "manual");
-  }
-  writeDb(db);
+  await tests.update(test.id, (t) => ({
+    lastRunId: run.id,
+    lastRunAt: run.startedAt,
+    nextRunAt: nextRunFrom(t.schedule ?? "manual"),
+  }));
   return run;
 }
 
-export function updateRun(runId, patch) {
-  const db = readDb();
-  const run = db.runs.find((r) => r.id === runId);
-  if (!run) return null;
-  Object.assign(run, typeof patch === "function" ? patch(run) : patch);
-  writeDb(db);
-  return run;
+/** patch: object or (run) => object. Also refreshes updatedAt (the run's heartbeat). */
+export async function updateRun(runId, patch) {
+  return runs.update(runId, (run) => ({
+    ...(typeof patch === "function" ? patch(run) : patch),
+    updatedAt: new Date().toISOString(),
+  }));
 }
 
-export function getRun(runId) {
-  return readDb().runs.find((r) => r.id === runId) ?? null;
+export async function getRun(runId) {
+  return runId ? runs.get(runId) : null;
 }
 
-export function listRuns(testId) {
-  return readDb().runs.filter((r) => r.testId === testId).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+export async function listRuns(testId, { limit } = {}) {
+  return runs.list({ parentId: testId, order: "desc", limit });
 }
 
-export function failStaleRuns() {
-  const db = readDb();
-  let changed = false;
-  for (const r of db.runs) {
-    if (r.status === "running") {
-      Object.assign(r, { status: "error", error: "Server restarted during this run.", finishedAt: new Date().toISOString() });
-      changed = true;
-    }
+export async function latestRun(testId) {
+  return (await listRuns(testId, { limit: 1 }))[0] ?? null;
+}
+
+/** See monitoring/store.js failStaleRuns. */
+export async function failStaleRuns({ all = false } = {}) {
+  const cutoff = Date.now() - STALE_RUN_MS;
+  for (const t of await tests.list()) {
+    const latest = await latestRun(t.id);
+    if (!latest || latest.status !== "running") continue;
+    const beat = new Date(latest.updatedAt ?? latest.startedAt).getTime();
+    if (!all && beat > cutoff) continue;
+    await runs.update(latest.id, {
+      status: "error",
+      error: all ? "Server restarted during this run." : "This run stopped responding and was cancelled.",
+      finishedAt: new Date().toISOString(),
+    });
   }
-  if (changed) writeDb(db);
 }
+
+export { tests as testCollection, runs as testRunCollection };

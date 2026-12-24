@@ -1,5 +1,5 @@
 /**
- * Pixel diff between two PNGs, computed in a headless Chrome canvas
+ * Pixel diff between two PNGs, computed in a headless Chromium canvas (Playwright)
  * (reuses the browser AppLens already launches — no native image libraries).
  *
  * Returns the mismatch percentage, changed regions and a diff PNG where
@@ -10,11 +10,12 @@ const PIXEL_THRESHOLD = 0.1; // 0..1 colour distance per pixel, like pixelmatch'
 const REGION_CELL = 32; // px grid used to group changes into boxes
 
 export async function diffImages(browser, baselinePng, currentPng) {
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
   try {
     await page.setContent("<!DOCTYPE html><html><body></body></html>");
     const out = await page.evaluate(
-      async (aB64, bB64, threshold, cell) => {
+      async ({ aB64, bB64, threshold, cell }) => {
         const load = (b64) =>
           new Promise((resolve, reject) => {
             const img = new Image();
@@ -123,10 +124,12 @@ export async function diffImages(browser, baselinePng, currentPng) {
           diffDataUrl: out.toDataURL("image/png"),
         };
       },
-      baselinePng.toString("base64"),
-      currentPng.toString("base64"),
-      PIXEL_THRESHOLD,
-      REGION_CELL,
+      {
+        aB64: baselinePng.toString("base64"),
+        bB64: currentPng.toString("base64"),
+        threshold: PIXEL_THRESHOLD,
+        cell: REGION_CELL,
+      },
     );
 
     const { diffDataUrl, ...stats } = out;
@@ -136,6 +139,6 @@ export async function diffImages(browser, baselinePng, currentPng) {
       diffPng: Buffer.from(diffDataUrl.split(",")[1], "base64"),
     };
   } finally {
-    await page.close().catch(() => {});
+    await context.close().catch(() => {});
   }
 }

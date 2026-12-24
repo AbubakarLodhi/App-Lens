@@ -2,7 +2,7 @@ import { Router } from "express";
 import { timingSafeEqual } from "crypto";
 import { verifyToken } from "../auth.js";
 import { aiProvider } from "../ai/claude.js";
-import { launchBrowser, preparePage } from "../puppeteerUtils.js";
+import { gotoSettled, launchChromium, newDevicePage } from "../browser/playwright.js";
 import { ACTIONS, planSteps } from "../nlTests/planner.js";
 import { discoverJourneys } from "../nlTests/discover.js";
 import { collectCandidates, describeCandidates } from "../nlTests/resolver.js";
@@ -13,11 +13,12 @@ import {
   deleteTest,
   getRun,
   getTest,
-  imagePath,
+  imageKey,
   listRuns,
   listTests,
   updateTest,
 } from "../nlTests/store.js";
+import { sendBlob } from "../storage/blobs.js";
 
 const router = Router();
 
@@ -36,7 +37,7 @@ function canAccess(req, test) {
 const isSecret = (name) => /pass|secret|token|key|pin|otp/i.test(name);
 
 /** Secret variable values never leave the server. */
-function publicTest(t, req) {
+function publicTest(t, req, busy = false) {
   const variables = Object.fromEntries(
     Object.entries(t.variables ?? {}).map(([k, v]) => [k, isSecret(k) && v ? "__SECRET_SET__" : v]),
   );
@@ -47,7 +48,7 @@ function publicTest(t, req) {
     deployHookUrl: base && hookToken ? `${base}/api/nl-tests/hooks/${t.id}/${hookToken}` : null,
     variables,
     stepsStale: Boolean(t.steps.length && t.plannedFrom !== t.instructions),
-    busy: isTestBusy(t.id),
+    busy,
     steps: t.steps.map(({ cache, ...s }) => ({ ...s, remembered: Boolean(cache) })),
   };
 }
@@ -81,11 +82,13 @@ router.get("/nl-tests/meta", (_req, res) => {
   });
 });
 
-router.get("/nl-tests", (req, res) => {
-  const tests = listTests(userIdFrom(req)).map((t) => {
-    const last = listRuns(t.id)[0];
-    return { ...publicTest(t, req), lastRun: last ? runSummary(last) : null };
-  });
+router.get("/nl-tests", async (req, res) => {
+  const tests = await Promise.all(
+    (await listTests(userIdFrom(req))).map(async (t) => {
+      const [last] = await listRuns(t.id, { limit: 1 });
+      return { ...publicTest(t, req, last?.status === "running"), lastRun: last ? runSummary(last) : null };
+    }),
+  );
   res.json({ tests });
 });
 
@@ -105,55 +108,54 @@ router.post("/nl-tests/discover", async (req, res) => {
   }
 });
 
-router.post("/nl-tests", (req, res) => {
+router.post("/nl-tests", async (req, res) => {
   try {
-    res.status(201).json({ test: publicTest(createTest(req.body ?? {}, userIdFrom(req)), req) });
+    res.status(201).json({ test: publicTest(await createTest(req.body ?? {}, userIdFrom(req)), req) });
   } catch (err) {
     bad(res, err);
   }
 });
 
-router.patch("/nl-tests/:id", (req, res) => {
-  const test = getTest(req.params.id);
+router.patch("/nl-tests/:id", async (req, res) => {
+  const test = await getTest(req.params.id);
   if (!canAccess(req, test)) return bad(res, "Test not found.", 404);
   try {
     const body = { ...(req.body ?? {}) };
     const merged = mergeVariables(body.variables, test.variables);
     if (merged) body.variables = merged;
-    res.json({ test: publicTest(updateTest(test.id, body), req) });
+    res.json({ test: publicTest(await updateTest(test.id, body), req, await isTestBusy(test.id)) });
   } catch (err) {
     bad(res, err);
   }
 });
 
-router.delete("/nl-tests/:id", (req, res) => {
-  const test = getTest(req.params.id);
+router.delete("/nl-tests/:id", async (req, res) => {
+  const test = await getTest(req.params.id);
   if (!canAccess(req, test)) return bad(res, "Test not found.", 404);
-  if (isTestBusy(test.id)) return bad(res, "Wait for the current run to finish.", 409);
-  deleteTest(test.id);
+  if (await isTestBusy(test.id)) return bad(res, "Wait for the current run to finish.", 409);
+  await deleteTest(test.id);
   res.json({ ok: true });
 });
 
 /** Turn the instructions into steps (looks at the start page first so Claude can use real labels). */
 router.post("/nl-tests/:id/plan", async (req, res) => {
-  const test = getTest(req.params.id);
+  const test = await getTest(req.params.id);
   if (!canAccess(req, test)) return bad(res, "Test not found.", 404);
   const useAi = req.body?.useAi !== false && aiProvider() !== "off";
   try {
     let pageElements = "";
     if (useAi) {
-      const browser = await launchBrowser();
+      const browser = await launchChromium();
       try {
-        const page = await browser.newPage();
-        await preparePage(page);
-        await page.goto(test.startUrl, { waitUntil: "networkidle2", timeout: 25000 }).catch(() => {});
+        const page = await newDevicePage(browser, test.viewport);
+        await gotoSettled(page, test.startUrl, 25_000).catch(() => {});
         pageElements = describeCandidates(await collectCandidates(page).catch(() => []), 80);
       } finally {
         await browser.close().catch(() => {});
       }
     }
     const plan = await planSteps({ instructions: test.instructions, startUrl: test.startUrl, pageElements, useAi });
-    const updated = updateTest(test.id, () => ({
+    const updated = await updateTest(test.id, () => ({
       steps: plan.steps,
       plannedFrom: test.instructions,
       planner: plan.planner,
@@ -166,8 +168,8 @@ router.post("/nl-tests/:id/plan", async (req, res) => {
 });
 
 /** Save hand-edited steps. Body: { steps: [{action,target,value,description}] } */
-router.put("/nl-tests/:id/steps", (req, res) => {
-  const test = getTest(req.params.id);
+router.put("/nl-tests/:id/steps", async (req, res) => {
+  const test = await getTest(req.params.id);
   if (!canAccess(req, test)) return bad(res, "Test not found.", 404);
   if (!Array.isArray(req.body?.steps)) return bad(res, "Send { steps: [...] }.");
   const steps = req.body.steps
@@ -184,34 +186,34 @@ router.put("/nl-tests/:id/steps", (req, res) => {
         ...(same && prev.cache ? { cache: prev.cache } : {}),
       };
     });
-  const updated = updateTest(test.id, () => ({ steps, plannedFrom: test.instructions, planner: "manual" }));
+  const updated = await updateTest(test.id, () => ({ steps, plannedFrom: test.instructions, planner: "manual" }));
   res.json({ test: publicTest(updated, req) });
 });
 
-router.post("/nl-tests/:id/run", (req, res) => {
-  const test = getTest(req.params.id);
+router.post("/nl-tests/:id/run", async (req, res) => {
+  const test = await getTest(req.params.id);
   if (!canAccess(req, test)) return bad(res, "Test not found.", 404);
   try {
-    res.status(202).json({ run: runSummary(enqueueTestRun(test.id)) });
+    res.status(202).json({ run: runSummary(await enqueueTestRun(test.id)) });
   } catch (err) {
     bad(res, err, 409);
   }
 });
 
-router.get("/nl-tests/:id/runs", (req, res) => {
-  const test = getTest(req.params.id);
+router.get("/nl-tests/:id/runs", async (req, res) => {
+  const test = await getTest(req.params.id);
   if (!canAccess(req, test)) return bad(res, "Test not found.", 404);
-  res.json({ runs: listRuns(test.id).map(runSummary) });
+  res.json({ runs: (await listRuns(test.id)).map(runSummary) });
 });
 
-router.get("/nl-tests/runs/:runId", (req, res) => {
-  const run = getRun(req.params.runId);
-  if (!run || !canAccess(req, getTest(run.testId))) return bad(res, "Run not found.", 404);
+router.get("/nl-tests/runs/:runId", async (req, res) => {
+  const run = await getRun(req.params.runId);
+  if (!run || !canAccess(req, await getTest(run.testId))) return bad(res, "Run not found.", 404);
   res.json({ run });
 });
 
 router.post("/nl-tests/:id/test-alert", async (req, res) => {
-  const test = getTest(req.params.id);
+  const test = await getTest(req.params.id);
   if (!canAccess(req, test)) return bad(res, "Test not found.", 404);
   if (!test.webhookUrl) return bad(res, "Add a webhook URL first.");
   const out = await sendTestAlert(
@@ -224,26 +226,24 @@ router.post("/nl-tests/:id/test-alert", async (req, res) => {
 });
 
 /** Deploy hook: POST from CI after a deploy. Optional JSON body { baseUrl } to test a preview deployment. */
-router.post("/nl-tests/hooks/:id/:token", (req, res) => {
-  const test = getTest(req.params.id);
+router.post("/nl-tests/hooks/:id/:token", async (req, res) => {
+  const test = await getTest(req.params.id);
   const a = Buffer.from(String(req.params.token));
   const b = Buffer.from(String(test?.hookToken ?? ""));
   if (!test || a.length !== b.length || !timingSafeEqual(a, b)) return bad(res, "Invalid hook.", 404);
   try {
     const baseUrl = typeof req.body?.baseUrl === "string" && /^https?:\/\//.test(req.body.baseUrl) ? req.body.baseUrl : null;
-    const run = enqueueTestRun(test.id, "deploy", { baseUrl });
+    const run = await enqueueTestRun(test.id, "deploy", { baseUrl });
     res.status(202).json({ runId: run.id });
   } catch (err) {
     bad(res, err, 409);
   }
 });
 
-router.get("/nl-tests/images/:testId/:file", (req, res) => {
-  const p = imagePath(req.params.testId, req.params.file);
-  if (!p) return bad(res, "Invalid image path.");
-  res.sendFile(p, { headers: { "Cache-Control": "private, max-age=86400" } }, (err) => {
-    if (err && !res.headersSent) res.status(404).json({ error: "Image not found." });
-  });
+router.get("/nl-tests/images/:testId/:file", async (req, res) => {
+  const key = imageKey(req.params.testId, req.params.file);
+  if (!key) return bad(res, "Invalid image path.");
+  await sendBlob(res, key);
 });
 
 export default router;
