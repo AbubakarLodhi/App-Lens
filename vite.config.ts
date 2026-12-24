@@ -389,6 +389,8 @@ export default defineConfig({
       "/api/monitor": { target: "http://localhost:3001", changeOrigin: true },
       "/api/nl-tests": { target: "http://localhost:3001", changeOrigin: true },
       "/api/insights": { target: "http://localhost:3001", changeOrigin: true },
+      "/api/shares": { target: "http://localhost:3001", changeOrigin: true },
+      "/api/public": { target: "http://localhost:3001", changeOrigin: true },
     },
   },
 });

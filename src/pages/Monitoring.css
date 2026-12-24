@@ -148,3 +148,5 @@
 [data-theme="dark"] .mon-pill-error, [data-theme="dark"] .mon-pill-r-error, [data-theme="dark"] .mon-verdict-regression {
   background: rgba(220, 38, 38, 0.2); color: #fca5a5;
 }
+
+.mon-share-row { display: flex; justify-content: flex-end; }

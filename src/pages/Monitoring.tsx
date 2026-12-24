@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
+import ShareButton from "../components/ShareButton";
 import { useApp } from "../context/AppContext";
 import {
   monitorApi,
@@ -743,6 +744,11 @@ export default function Monitoring() {
                       {run.error && <div className="alert alert-error">{run.error}</div>}
                       {run.alert?.error && <div className="alert alert-warning">Alert not sent: {run.alert.error}</div>}
 
+                      {run.status !== "running" && (
+                        <div className="mon-share-row">
+                          <ShareButton type="monitor-run" runId={run.id} />
+                        </div>
+                      )}
                       {run.summary && (
                         <div className="stats-grid mon-stats">
                           <div className="stat-card">

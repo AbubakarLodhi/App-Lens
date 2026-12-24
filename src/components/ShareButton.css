@@ -1,0 +1,12 @@
+.share-modal { max-width: 620px; width: 100%; }
+.share-body { padding: 16px 24px; display: flex; flex-direction: column; gap: 12px; }
+.share-body .hint { margin: 0; }
+.share-create { display: flex; align-items: flex-end; gap: 12px; }
+.share-create label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 500; }
+.share-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.share-list li { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
+.share-list code { font-size: 12px; word-break: break-all; color: var(--text); }
+.share-meta { font-size: 12px; color: var(--text-muted); }
+.share-actions { display: flex; gap: 8px; align-items: center; }
+.share-actions a { text-decoration: none; }
+.share-create select { padding: 7px 10px; font-size: 14px; }

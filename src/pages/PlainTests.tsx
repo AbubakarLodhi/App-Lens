@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import DiscoverJourneys from "../components/DiscoverJourneys";
 import PageHeader from "../components/PageHeader";
+import ShareButton from "../components/ShareButton";
 import { useApp } from "../context/AppContext";
 import {
   SECRET_SET,
@@ -710,6 +711,7 @@ export default function PlainTests() {
                 <h3>Results</h3>
                 {run && <RunPill status={run.status} />}
                 <span className="nl-spacer" />
+                {run && run.status !== "running" && <ShareButton type="test-run" runId={run.id} />}
                 {runs.length > 0 && (
                   <select value={runId ?? ""} onChange={(e) => select(selected.id, e.target.value)}>
                     {runs.map((r) => (

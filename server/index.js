@@ -13,6 +13,7 @@ import { startScheduler } from "./monitoring/runner.js";
 import nlTestRoutes from "./routes/nlTests.js";
 import { startNlTests } from "./nlTests/executor.js";
 import insightRoutes from "./routes/insights.js";
+import shareRoutes from "./routes/shares.js";
 import "./db.js";
 
 const PORT = process.env.PORT || 3001;
@@ -51,6 +52,7 @@ app.use("/api", interactionRoutes);
 app.use("/api", monitorRoutes);
 app.use("/api", nlTestRoutes);
 app.use("/api", insightRoutes);
+app.use("/api", shareRoutes);
 
 app.get("/", (_req, res) => {
   res.type("html").send(`<!DOCTYPE html>
