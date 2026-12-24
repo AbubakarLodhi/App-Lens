@@ -1,3 +1,4 @@
+import HealthScoreCard from "../components/HealthScoreCard";
 import { Link } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
 import ScanResults from "../components/ScanResults";
@@ -58,6 +59,8 @@ export default function Dashboard() {
         title="AppLens Dashboard"
         description={`Paste a link, click Scan Now to automate the site & generate test cases — ${activeProject?.name ?? "No project"}`}
       />
+
+      <HealthScoreCard />
 
       <ScanResults />
 
