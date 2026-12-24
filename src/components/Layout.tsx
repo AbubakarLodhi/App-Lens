@@ -14,6 +14,7 @@ const NAV_ITEMS = [
   { to: "/links", label: "Broken Links", icon: "⛓" },
   { to: "/console", label: "Console Logs", icon: "▤" },
   { to: "/screenshots", label: "Screenshots", icon: "▣" },
+  { to: "/monitoring", label: "Visual Monitoring", icon: "◉" },
   { to: "/recording", label: "Video Recording", icon: "●" },
   { to: "/test-cases", label: "Test Cases", icon: "☰" },
   { to: "/reports", label: "Reports", icon: "▦" },

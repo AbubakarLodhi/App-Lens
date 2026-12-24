@@ -9,6 +9,7 @@ import ConsoleLogs from "./pages/ConsoleLogs";
 import Dashboard from "./pages/Dashboard";
 import DemoPage from "./pages/DemoPage";
 import Login from "./pages/Login";
+import Monitoring from "./pages/Monitoring";
 import Projects from "./pages/Projects";
 import Reports from "./pages/Reports";
 import Screenshots from "./pages/Screenshots";
@@ -34,6 +35,7 @@ function AppRoutes() {
             <Route path="/links" element={<BrokenLinks />} />
             <Route path="/console" element={<ConsoleLogs />} />
             <Route path="/screenshots" element={<Screenshots />} />
+            <Route path="/monitoring" element={<Monitoring />} />
             <Route path="/recording" element={<VideoRecording />} />
             <Route path="/test-cases" element={<TestCases />} />
             <Route path="/reports" element={<Reports />} />

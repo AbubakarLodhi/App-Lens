@@ -386,6 +386,7 @@ export default defineConfig({
       "/api/cancel-scan-job": { target: "http://localhost:3001", changeOrigin: true },
       "/api/continue-manual-login": { target: "http://localhost:3001", changeOrigin: true },
       "/api/scan-job": { target: "http://localhost:3001", changeOrigin: true },
+      "/api/monitor": { target: "http://localhost:3001", changeOrigin: true },
     },
   },
 });
