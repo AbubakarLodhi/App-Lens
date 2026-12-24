@@ -1,6 +1,7 @@
 /**
- * Sends a run alert to a Slack, Discord or generic JSON webhook.
+ * Sends a monitoring run alert to a Slack, Discord or generic JSON webhook.
  */
+import { appPublicUrl, postWebhook } from "../shared/webhook.js";
 
 function buildText(monitor, run, appUrl) {
   const s = run.summary ?? {};
@@ -29,36 +30,10 @@ export function shouldAlert(run) {
 export async function sendAlert(monitor, run, { force = false } = {}) {
   const url = monitor.webhookUrl;
   if (!url || (!force && !shouldAlert(run))) return { sent: false };
-
-  const appUrl = (process.env.APP_PUBLIC_URL || "http://localhost:5173").replace(/\/+$/, "");
-  const text = buildText(monitor, run, appUrl);
-  let host = "";
-  try {
-    host = new URL(url).hostname;
-  } catch {
-    return { sent: false, error: "Invalid webhook URL." };
-  }
-
-  const payload = host.endsWith("slack.com")
-    ? { text }
-    : host.endsWith("discord.com") || host.endsWith("discordapp.com")
-      ? { content: text.slice(0, 1990) }
-      : {
-          event: "applens.monitor.run",
-          text,
-          monitor: { id: monitor.id, name: monitor.name },
-          run: { id: run.id, status: run.status, summary: run.summary, ai: run.ai },
-        };
-
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(15000),
-    });
-    return res.ok ? { sent: true } : { sent: false, error: `Webhook responded ${res.status}` };
-  } catch (err) {
-    return { sent: false, error: err instanceof Error ? err.message : "Webhook failed" };
-  }
+  const text = buildText(monitor, run, appPublicUrl());
+  return postWebhook(url, text, {
+    event: "applens.monitor.run",
+    monitor: { id: monitor.id, name: monitor.name },
+    run: { id: run.id, status: run.status, summary: run.summary, ai: run.ai },
+  });
 }

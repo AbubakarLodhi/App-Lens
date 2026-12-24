@@ -40,6 +40,7 @@ export async function capturePage(browser, url, viewportName) {
       isMobile: viewport.isMobile,
       hasTouch: viewport.isMobile,
     });
+    if (viewport.userAgent) await page.setUserAgent(viewport.userAgent);
     attachConsoleListeners(page, url, push);
 
     let response = null;

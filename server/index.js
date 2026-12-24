@@ -10,6 +10,8 @@ import headlessRoutes from "./routes/headless.js";
 import interactionRoutes from "./routes/interactions.js";
 import monitorRoutes from "./routes/monitor.js";
 import { startScheduler } from "./monitoring/runner.js";
+import nlTestRoutes from "./routes/nlTests.js";
+import { startNlTests } from "./nlTests/executor.js";
 import "./db.js";
 
 const PORT = process.env.PORT || 3001;
@@ -32,6 +34,7 @@ app.get("/api/health", (_req, res) => {
       "check-links",
       "run-test-interactions",
       "visual-monitoring",
+      "plain-english-tests",
     ],
   });
 });
@@ -45,6 +48,7 @@ app.use("/api", screenshotRoutes);
 app.use("/api", headlessRoutes);
 app.use("/api", interactionRoutes);
 app.use("/api", monitorRoutes);
+app.use("/api", nlTestRoutes);
 
 app.get("/", (_req, res) => {
   res.type("html").send(`<!DOCTYPE html>
@@ -78,6 +82,7 @@ const server = app.listen(PORT, () => {
   console.log(`AppLens API running on http://localhost:${PORT}`);
   console.log(`Open the app at http://localhost:5173`);
   startScheduler();
+  startNlTests();
 });
 
 server.on("error", (err) => {

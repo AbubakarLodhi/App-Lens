@@ -6,6 +6,7 @@ import { capturePage, findBrokenLinks } from "./capture.js";
 import { diffImages } from "./imageDiff.js";
 import { analyzeRun } from "./ai.js";
 import { sendAlert } from "./alerts.js";
+import { rebaseUrl } from "../shared/webhook.js";
 import {
   createRun,
   failStaleRuns,
@@ -37,11 +38,11 @@ export function isMonitorBusy(monitorId) {
 }
 
 /** Queue a run; returns the created run record. */
-export function enqueueRun(monitorId, trigger = "manual") {
+export function enqueueRun(monitorId, trigger = "manual", { baseUrl = null, batchId = null } = {}) {
   const monitor = getMonitor(monitorId);
   if (!monitor) throw new Error("Monitor not found.");
   if (isMonitorBusy(monitorId)) throw new Error("A run for this monitor is already queued or running.");
-  const run = createRun(monitor, trigger);
+  const run = createRun(monitor, trigger, { baseUrl, batchId });
   markMonitorRun(monitor.id, run.id);
   queue.push({ monitorId, runId: run.id });
   void drain();
@@ -74,6 +75,7 @@ function progress(runId, done, total, message) {
 async function executeRun(monitorId, runId) {
   const monitor = getMonitor(monitorId);
   if (!monitor) throw new Error("Monitor was deleted.");
+  const baseUrl = getRun(runId)?.baseUrl ?? null;
   const previousRun = previousFinishedRun(monitorId, runId);
   const prevByKey = new Map((previousRun?.results ?? []).map((r) => [r.key, r]));
   const total = monitor.urls.length * monitor.viewports.length;
@@ -89,7 +91,7 @@ async function executeRun(monitorId, runId) {
         progress(runId, done, total, `Capturing ${viewport} · ${url}`);
         const base = { key, url, viewport };
         try {
-          const cap = await capturePage(browser, url, viewport);
+          const cap = await capturePage(browser, rebaseUrl(url, baseUrl), viewport);
           const stamp = Date.now();
           const screenshotFile = saveImage(monitorId, `shot-${runId}-${done}-${stamp}.png`, cap.screenshot);
 
@@ -123,7 +125,10 @@ async function executeRun(monitorId, runId) {
 
           const baseline = getMonitor(monitorId)?.baselines?.[key];
           const baselinePng = baseline ? readImage(monitorId, baseline.file) : null;
-          if (!baselinePng) {
+          if (!baselinePng && baseUrl) {
+            // Preview runs never create baselines.
+            Object.assign(result, { status: "new", baselineFile: null, mismatchPercent: null, previewUrl: rebaseUrl(url, baseUrl) });
+          } else if (!baselinePng) {
             // First capture becomes the baseline automatically.
             const saved = setBaseline(monitorId, key, {
               file: screenshotFile,

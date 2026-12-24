@@ -10,6 +10,7 @@ import Dashboard from "./pages/Dashboard";
 import DemoPage from "./pages/DemoPage";
 import Login from "./pages/Login";
 import Monitoring from "./pages/Monitoring";
+import PlainTests from "./pages/PlainTests";
 import Projects from "./pages/Projects";
 import Reports from "./pages/Reports";
 import Screenshots from "./pages/Screenshots";
@@ -38,6 +39,7 @@ function AppRoutes() {
             <Route path="/monitoring" element={<Monitoring />} />
             <Route path="/recording" element={<VideoRecording />} />
             <Route path="/test-cases" element={<TestCases />} />
+            <Route path="/plain-tests" element={<PlainTests />} />
             <Route path="/reports" element={<Reports />} />
             <Route path="/projects" element={<Projects />} />
           </Route>

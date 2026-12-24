@@ -1,6 +1,6 @@
 import { apiUrl } from "./apiBase";
 
-export type ViewportId = "desktop" | "tablet" | "mobile";
+export type ViewportId = string;
 export type ScheduleId = "manual" | "15m" | "hourly" | "6h" | "daily";
 export type ResultStatus = "pass" | "changed" | "new" | "error";
 export type RunStatus = "running" | "passed" | "failed" | "error";
@@ -114,7 +114,7 @@ export interface Monitor extends MonitorInput {
 }
 
 export interface MonitorMeta {
-  viewports: { id: ViewportId; width: number; height: number }[];
+  viewports: { id: ViewportId; label: string; width: number; height: number }[];
   schedules: ScheduleId[];
   aiProvider: "cli" | "api" | "off";
 }

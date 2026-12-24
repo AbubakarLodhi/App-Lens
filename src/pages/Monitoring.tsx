@@ -24,10 +24,16 @@ const SCHEDULE_LABELS: Record<ScheduleId, string> = {
   daily: "Every day",
 };
 
-const VIEWPORT_LABELS: Record<ViewportId, string> = {
+const VIEWPORT_LABELS: Record<string, string> = {
   desktop: "Desktop 1280",
+  laptop: "Laptop 1440",
   tablet: "Tablet 768",
   mobile: "Mobile 390",
+  iphone15: "iPhone 15",
+  iphoneSE: "iPhone SE",
+  pixel9: "Pixel 9",
+  galaxyS24: "Galaxy S24",
+  ipadAir: "iPad Air",
 };
 
 function timeAgo(iso: string | null | undefined): string {
@@ -127,10 +133,10 @@ function MonitorForm({
           <div className="full-width">
             <span className="field-label">Screen sizes</span>
             <div className="mon-checks">
-              {(meta?.viewports.map((v) => v.id) ?? (["desktop", "tablet", "mobile"] as ViewportId[])).map((v) => (
-                <label key={v} className="mon-check">
-                  <input type="checkbox" checked={form.viewports.includes(v)} onChange={() => toggleViewport(v)} />
-                  {VIEWPORT_LABELS[v]}
+              {(meta?.viewports ?? Object.keys(VIEWPORT_LABELS).map((id) => ({ id, label: VIEWPORT_LABELS[id] }))).map((v) => (
+                <label key={v.id} className="mon-check">
+                  <input type="checkbox" checked={form.viewports.includes(v.id)} onChange={() => toggleViewport(v.id)} />
+                  {v.label}
                 </label>
               ))}
             </div>
@@ -231,7 +237,7 @@ function ResultCard({
       <header className="mon-result-head">
         <div>
           <span className={`mon-pill mon-pill-r-${result.status}`}>{statusLabel}</span>
-          <span className="mon-viewport">{VIEWPORT_LABELS[result.viewport]}</span>
+          <span className="mon-viewport">{VIEWPORT_LABELS[result.viewport] ?? result.viewport}</span>
           <a href={result.url} target="_blank" rel="noreferrer" className="mon-url">
             {result.url}
           </a>

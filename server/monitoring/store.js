@@ -12,10 +12,24 @@ export const MONITOR_DATA_DIR = path.join(__dirname, "..", "..", "data", "monito
 const DB_PATH = path.join(MONITOR_DATA_DIR, "monitors.json");
 const MAX_RUNS_PER_MONITOR = 30;
 
+const IOS_UA =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+const IPAD_UA =
+  "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+const ANDROID_UA =
+  "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+
+/** Screen sizes and real-device profiles (user agent + touch) used by monitoring and tests. */
 export const VIEWPORTS = {
-  desktop: { width: 1280, height: 900, isMobile: false },
-  tablet: { width: 768, height: 1024, isMobile: true },
-  mobile: { width: 390, height: 844, isMobile: true },
+  desktop: { label: "Desktop 1280", width: 1280, height: 900, isMobile: false },
+  laptop: { label: "Laptop 1440", width: 1440, height: 900, isMobile: false },
+  tablet: { label: "Tablet 768", width: 768, height: 1024, isMobile: true },
+  mobile: { label: "Mobile 390", width: 390, height: 844, isMobile: true },
+  iphone15: { label: "iPhone 15", width: 393, height: 852, isMobile: true, userAgent: IOS_UA },
+  iphoneSE: { label: "iPhone SE", width: 375, height: 667, isMobile: true, userAgent: IOS_UA },
+  pixel9: { label: "Pixel 9", width: 412, height: 915, isMobile: true, userAgent: ANDROID_UA },
+  galaxyS24: { label: "Galaxy S24", width: 360, height: 780, isMobile: true, userAgent: ANDROID_UA },
+  ipadAir: { label: "iPad Air", width: 820, height: 1180, isMobile: true, userAgent: IPAD_UA },
 };
 
 export const SCHEDULES = {
@@ -201,7 +215,7 @@ export function setBaseline(monitorId, key, { file, runId, width, height }) {
   return monitor.baselines[key];
 }
 
-export function createRun(monitor, trigger) {
+export function createRun(monitor, trigger, extra = {}) {
   const db = readDb();
   const run = {
     id: randomUUID(),
@@ -215,6 +229,7 @@ export function createRun(monitor, trigger) {
     summary: null,
     ai: null,
     error: null,
+    ...extra,
   };
   db.runs.push(run);
 

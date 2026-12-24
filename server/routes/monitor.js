@@ -55,7 +55,7 @@ const bad = (res, err, code = 400) =>
 
 router.get("/monitor/meta", (_req, res) => {
   res.json({
-    viewports: Object.entries(VIEWPORTS).map(([id, v]) => ({ id, width: v.width, height: v.height })),
+    viewports: Object.entries(VIEWPORTS).map(([id, v]) => ({ id, label: v.label, width: v.width, height: v.height })),
     schedules: Object.keys(SCHEDULES),
     aiProvider: aiProvider(),
   });
@@ -196,7 +196,8 @@ router.post("/monitor/hooks/:id/:token", (req, res) => {
     return bad(res, "Invalid hook.", 404);
   }
   try {
-    const run = enqueueRun(monitor.id, "deploy");
+    const baseUrl = typeof req.body?.baseUrl === "string" && /^https?:\/\//.test(req.body.baseUrl) ? req.body.baseUrl : null;
+    const run = enqueueRun(monitor.id, "deploy", { baseUrl });
     res.status(202).json({ runId: run.id });
   } catch (err) {
     bad(res, err, 409);
