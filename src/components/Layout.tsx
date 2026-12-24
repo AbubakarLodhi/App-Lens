@@ -20,6 +20,7 @@ const NAV_ITEMS = [
   { to: "/plain-tests", label: "Plain-English Tests", icon: "✎" },
   { to: "/reports", label: "Reports", icon: "▦" },
   { to: "/projects", label: "Projects", icon: "◧" },
+  { to: "/integrations", label: "Integrations", icon: "⇄" },
   { to: "/demo", label: "Demo Page", icon: "◇" },
 ];
 

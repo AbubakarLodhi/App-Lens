@@ -12,6 +12,8 @@ import Login from "./pages/Login";
 import Monitoring from "./pages/Monitoring";
 import PlainTests from "./pages/PlainTests";
 import SharedReport from "./pages/SharedReport";
+import Integrations from "./pages/Integrations";
+import PublicStatus from "./pages/PublicStatus";
 import Projects from "./pages/Projects";
 import Reports from "./pages/Reports";
 import Screenshots from "./pages/Screenshots";
@@ -31,6 +33,7 @@ function AppRoutes() {
         <Route path="/signup" element={<SignUp />} />
         <Route path="/demo" element={<DemoPage />} />
         <Route path="/share/:token" element={<SharedReport />} />
+        <Route path="/status/:slug" element={<PublicStatus />} />
         <Route element={<ProtectedRoute />}>
           <Route element={<Layout />}>
             <Route path="/" element={<Dashboard />} />
@@ -42,6 +45,7 @@ function AppRoutes() {
             <Route path="/recording" element={<VideoRecording />} />
             <Route path="/test-cases" element={<TestCases />} />
             <Route path="/plain-tests" element={<PlainTests />} />
+            <Route path="/integrations" element={<Integrations />} />
             <Route path="/reports" element={<Reports />} />
             <Route path="/projects" element={<Projects />} />
           </Route>

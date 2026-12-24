@@ -14,6 +14,8 @@ import nlTestRoutes from "./routes/nlTests.js";
 import { startNlTests } from "./nlTests/executor.js";
 import insightRoutes from "./routes/insights.js";
 import shareRoutes from "./routes/shares.js";
+import ciRoutes from "./routes/ci.js";
+import statusRoutes from "./routes/status.js";
 import "./db.js";
 
 const PORT = process.env.PORT || 3001;
@@ -53,6 +55,8 @@ app.use("/api", monitorRoutes);
 app.use("/api", nlTestRoutes);
 app.use("/api", insightRoutes);
 app.use("/api", shareRoutes);
+app.use("/api", ciRoutes);
+app.use("/api", statusRoutes);
 
 app.get("/", (_req, res) => {
   res.type("html").send(`<!DOCTYPE html>

@@ -1,0 +1,42 @@
+.ps-page { max-width: 820px; margin: 0 auto; padding: 40px 20px 60px; color: var(--text); display: flex; flex-direction: column; gap: 20px; }
+.ps-head h1 { margin: 0 0 6px; font-size: 28px; }
+.ps-muted { color: var(--text-muted); margin: 0; font-size: 14px; }
+
+.ps-icon {
+  width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center;
+  font-size: 12px; font-weight: 800; color: #fff; background: #9ca3af; flex-shrink: 0;
+}
+.ps-banner {
+  display: flex; align-items: center; gap: 12px; padding: 16px 18px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--bg-elevated); font-size: 16px;
+}
+.ps-banner-up .ps-icon, .ps-state-up .ps-icon { background: #0aac23; }
+.ps-banner-degraded .ps-icon, .ps-state-degraded .ps-icon { background: #fbb315; color: #111; }
+.ps-banner-down .ps-icon, .ps-state-down .ps-icon { background: #dc3c3d; }
+.ps-banner-up { border-left: 4px solid #0aac23; }
+.ps-banner-degraded { border-left: 4px solid #fbb315; }
+.ps-banner-down { border-left: 4px solid #dc3c3d; }
+
+.ps-components { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elevated); }
+.ps-components li { padding: 16px 18px; border-bottom: 1px solid var(--border); }
+.ps-components li:last-child { border-bottom: 0; }
+.ps-comp-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+.ps-uptime { margin-left: auto; font-size: 13px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ps-state { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+.ps-state .ps-icon { width: 18px; height: 18px; font-size: 10px; }
+
+.ps-bars-wrap { position: relative; }
+.ps-bars { display: flex; gap: 2px; height: 32px; align-items: stretch; }
+.ps-bar { flex: 1; border-radius: 2px; background: var(--chip-bg); min-width: 2px; cursor: default; }
+.ps-bar-up { background: #0aac23; }
+.ps-bar-degraded { background: #fbb315; }
+.ps-bar-down { background: #dc3c3d; }
+.ps-bar:hover { opacity: 0.75; }
+.ps-bars-axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); margin-top: 4px; }
+.ps-tip {
+  position: absolute; bottom: 100%; transform: translate(-50%, -6px); pointer-events: none; white-space: nowrap;
+  display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; border-radius: 8px; font-size: 12px;
+  background: var(--bg-elevated); border: 1px solid var(--border); box-shadow: 0 2px 10px var(--shadow);
+}
+.ps-tip span { color: var(--text-muted); }
+.ps-foot { text-align: center; }

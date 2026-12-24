@@ -7,6 +7,7 @@ import { diffImages } from "./imageDiff.js";
 import { analyzeRun } from "./ai.js";
 import { sendAlert } from "./alerts.js";
 import { rebaseUrl } from "../shared/webhook.js";
+import { recordCheck } from "../status/store.js";
 import {
   createRun,
   failStaleRuns,
@@ -205,6 +206,11 @@ async function executeRun(monitorId, runId) {
     finishedAt: new Date().toISOString(),
     progress: { done: total, total, message: "Done" },
   });
+  // Status pages: production checks only (not CI previews). Visual changes are not downtime.
+  if (!baseUrl) {
+    const errors = results.filter((r) => r.status === "error").length;
+    recordCheck("monitor", monitorId, errors === 0 ? "up" : errors === results.length ? "down" : "degraded");
+  }
   const alert = await sendAlert(fresh, run);
   if (alert.sent || alert.error) updateRun(runId, { alert });
 }

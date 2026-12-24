@@ -11,6 +11,7 @@ import { collectCandidates, describeCandidates, resolveTarget } from "./resolver
 import { createRun, failStaleRuns, getRun, getTest, listRuns, listTests, testDir, updateRun, updateTest } from "./store.js";
 import { VIEWPORTS } from "../monitoring/store.js";
 import { appPublicUrl, postWebhook, rebaseUrl } from "../shared/webhook.js";
+import { recordCheck } from "../status/store.js";
 
 const STEP_TIMEOUT_MS = 30_000;
 
@@ -429,6 +430,7 @@ async function executeRun(testId, runId) {
     message: "Done",
     finishedAt: new Date().toISOString(),
   });
+  if (!baseUrl) recordCheck("test", testId, failed ? "degraded" : "up");
   const alert = await sendTestAlert(getTest(testId) ?? test, finalRun);
   if (alert.sent || alert.error) updateRun(runId, { alert });
 }

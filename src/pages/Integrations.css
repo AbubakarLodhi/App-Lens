@@ -1,0 +1,37 @@
+.integrations-page { display: flex; flex-direction: column; gap: 18px; }
+.int-section { padding: 20px 24px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elevated); }
+.int-section h2 { margin: 0 0 6px; font-size: 18px; }
+.int-section .hint { margin: 0 0 10px; }
+.int-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.int-steps { margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 18px; }
+.int-steps > li > strong { display: block; margin-bottom: 8px; }
+.int-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.int-row input { max-width: 260px; }
+.int-secret { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.int-secret code { font-size: 13px; word-break: break-all; }
+.int-secrets { font-size: 14px; line-height: 2; }
+.int-table { margin-top: 10px; border-collapse: collapse; width: 100%; font-size: 13px; }
+.int-table th, .int-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.int-code { position: relative; }
+.int-code-actions { position: absolute; top: 8px; right: 8px; }
+.int-code pre {
+  margin: 0; padding: 14px; max-height: 360px; overflow: auto; border-radius: 8px;
+  background: var(--code-bg); color: var(--text); font-size: 12px; line-height: 1.45;
+}
+.int-pages { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.int-pages li {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px;
+}
+.int-pages li > div:first-child { display: flex; flex-direction: column; gap: 2px; }
+.int-pages small { color: var(--text-muted); }
+.int-form { padding: 16px 24px; display: flex; flex-direction: column; gap: 14px; max-height: 65vh; overflow-y: auto; }
+.int-form > label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; font-weight: 500; }
+.int-slug { display: flex; align-items: center; gap: 4px; }
+.int-slug span { color: var(--text-muted); font-size: 13px; white-space: nowrap; }
+.int-check { display: flex; align-items: center; gap: 8px; font-size: 14px; margin-top: 6px; }
+.int-check input { width: auto; }
+.integrations-page input:not([type="checkbox"]), .integrations-page select { padding: 8px 10px; font-size: 14px; }
+.int-form input:not([type="checkbox"]) { width: 100%; }
+.int-slug input { flex: 1; }
+.int-head > .btn { white-space: nowrap; flex-shrink: 0; }
