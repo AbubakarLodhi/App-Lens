@@ -3,6 +3,7 @@ import type {
   ChatbotProbeResult,
   ColorSchemeEntry,
   ConsoleLogEntry,
+  DiscoveredApiResult,
   ProjectSiteAuth,
   ProjectScanScope,
   UIElementInfo,
@@ -18,8 +19,9 @@ import {
 } from "./pageParser";
 import { extractColorScheme, extractColorSchemeFromHtml, inspectDocument } from "./uiInspector";
 import { throwIfCancelled } from "./scanCancel";
-import { isSiteAuthEnabled } from "./siteAuth";
+import { authPayload, isSiteAuthEnabled } from "./siteAuth";
 import { isSameOrigin } from "./urlUtils";
+import { apiUrl } from "./apiBase";
 
 const SPA_RENDER_WAIT_MS = 5000;
 const REMOTE_CAPTURE_WAIT_MS = 5000;
@@ -34,6 +36,39 @@ export interface LoadedPage {
   linkList?: { url: string; text: string }[];
   buttonClicks?: ButtonClickResult[];
   chatbotProbe?: ChatbotProbeResult;
+}
+
+export interface ScanLoadResult {
+  pages: LoadedPage[];
+  apiCalls: DiscoveredApiResult[];
+  /** Cookies from the crawl session for fast post-scan link checks. */
+  cookieHeader?: string;
+}
+
+async function discoverApisRemote(
+  url: string,
+  siteAuth?: ProjectSiteAuth | null,
+  signal?: AbortSignal,
+): Promise<DiscoveredApiResult[]> {
+  try {
+    const res = await fetch(apiUrl("/api/api-tests/discover"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url,
+        auth: authPayload(siteAuth),
+      }),
+      signal,
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      apiCalls?: DiscoveredApiResult[];
+      error?: string;
+    };
+    if (!res.ok) return [];
+    return Array.isArray(data.apiCalls) ? data.apiCalls : [];
+  } catch {
+    return [];
+  }
 }
 
 function captureConsole(
@@ -270,7 +305,7 @@ export async function loadPagesForScan(
     onJobStarted?: (jobId: string) => void;
     onScanJobUpdate?: (job: import("./liveScan").ScanJobSnapshot) => void;
   },
-): Promise<LoadedPage[]> {
+): Promise<ScanLoadResult> {
   const sameOrigin = isSameOrigin(startUrl);
   const liveScan = !!options?.liveScan;
   const authEnabled = isSiteAuthEnabled(siteAuth, startUrl);
@@ -294,7 +329,11 @@ export async function loadPagesForScan(
     if (probe && loadedPages[0]) {
       loadedPages[0].chatbotProbe = probe;
     }
-    return loadedPages;
+    return {
+      pages: loadedPages,
+      apiCalls: Array.isArray(crawled.apiCalls) ? crawled.apiCalls : [],
+      cookieHeader: crawled.cookieHeader || "",
+    };
   }
 
   const fullSite = scanScope === "full-site";
@@ -332,5 +371,7 @@ export async function loadPagesForScan(
     }
   }
 
-  return loadedPages;
+  onProgress?.("Discovering APIs from the target page...");
+  const apiCalls = await discoverApisRemote(startUrl, siteAuth, options?.signal);
+  return { pages: loadedPages, apiCalls };
 }

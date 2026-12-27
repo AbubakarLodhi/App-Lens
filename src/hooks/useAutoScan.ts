@@ -139,7 +139,13 @@ export function useAutoScan() {
 
         if (signal.aborted) return;
 
-        const executed = await executeTestCasesFull(generated, result, result.url, siteAuth);
+        const executed = await executeTestCasesFull(
+          generated,
+          result,
+          result.url,
+          siteAuth,
+          signal,
+        );
         const executionSummary = summarizeExecution(executed);
         const autoReports = createAutoExecutionReports(
           activeProject.id,

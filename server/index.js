@@ -8,6 +8,8 @@ import uiRoutes from "./routes/ui.js";
 import screenshotRoutes from "./routes/screenshot.js";
 import headlessRoutes from "./routes/headless.js";
 import interactionRoutes from "./routes/interactions.js";
+import mobileRoutes from "./routes/mobile.js";
+import apiTestRoutes from "./routes/apiTests.js";
 import monitorRoutes from "./routes/monitor.js";
 import { startScheduler } from "./monitoring/runner.js";
 import nlTestRoutes from "./routes/nlTests.js";
@@ -16,13 +18,15 @@ import insightRoutes from "./routes/insights.js";
 import shareRoutes from "./routes/shares.js";
 import ciRoutes from "./routes/ci.js";
 import statusRoutes from "./routes/status.js";
+import scanReviewRoutes from "./routes/scanReview.js";
+import exploreRoutes from "./routes/explore.js";
 import "./db.js";
 
 const PORT = process.env.PORT || 3001;
 const app = express();
 
 app.use(cors({ origin: true, credentials: true }));
-app.use(express.json());
+app.use(express.json({ limit: "2mb" }));
 
 app.get("/api/health", (_req, res) => {
   res.json({
@@ -37,6 +41,9 @@ app.get("/api/health", (_req, res) => {
       "check-link",
       "check-links",
       "run-test-interactions",
+      "mobile-apk",
+      "mobile-ios",
+      "api-tests",
       "visual-monitoring",
       "plain-english-tests",
     ],
@@ -51,12 +58,16 @@ app.use("/api", uiRoutes);
 app.use("/api", screenshotRoutes);
 app.use("/api", headlessRoutes);
 app.use("/api", interactionRoutes);
+app.use("/api", mobileRoutes);
+app.use("/api", apiTestRoutes);
 app.use("/api", monitorRoutes);
 app.use("/api", nlTestRoutes);
 app.use("/api", insightRoutes);
 app.use("/api", shareRoutes);
 app.use("/api", ciRoutes);
 app.use("/api", statusRoutes);
+app.use("/api", scanReviewRoutes);
+app.use("/api", exploreRoutes);
 
 app.get("/", (_req, res) => {
   res.type("html").send(`<!DOCTYPE html>
@@ -96,10 +107,17 @@ const server = app.listen(PORT, () => {
 server.on("error", (err) => {
   if (err.code === "EADDRINUSE") {
     console.error(
-      `Port ${PORT} is already in use. Stop the old API server, then run npm run dev again:\n` +
-        `  lsof -ti :${PORT} | xargs kill`,
+      `Port ${PORT} is already in use. Free it and restart:\n` +
+        `  lsof -ti :${PORT} | xargs kill -9\n` +
+        `  npm run dev`,
     );
+    // Exit so Vite proxy errors are obvious; user should restart npm run dev.
     process.exit(1);
   }
   throw err;
+});
+
+// Keep process alive clearly if listen somehow closes unexpectedly under --watch.
+server.on("close", () => {
+  console.error("AppLens API server closed.");
 });

@@ -5,6 +5,7 @@ import { ISSUE_CATEGORY_LABELS } from "../types";
 const CATEGORY_ORDER: IssueCategory[] = [
   "general",
   "broken-links",
+  "api-tests",
   "console",
   "ui-inspector",
   "accessibility",
@@ -37,11 +38,11 @@ export default function IssuesReport({ analysis }: IssuesReportProps) {
     <section className="issues-report">
       <div className="issues-header">
         <div>
-          <h3>Issues Found on This Page</h3>
+          <h3>Problems to fix</h3>
           <p className="issues-subtitle">
             {hasIssues
-              ? `${issueSummary.total} problem(s) detected across UI, links, console, SEO, and accessibility`
-              : "No major issues detected — page looks healthy"}
+              ? `${issueSummary.total} problem${issueSummary.total === 1 ? "" : "s"} found — start with Critical and High`
+              : "No major problems detected on this page"}
           </p>
         </div>
         <div className="issues-score">
@@ -102,11 +103,18 @@ export default function IssuesReport({ analysis }: IssuesReportProps) {
                           target="_blank"
                           rel="noopener noreferrer"
                           className="a11y-href-link"
+                          title={issue.element}
                         >
-                          {issue.element}
+                          {issue.element.length > 60
+                            ? `${issue.element.slice(0, 59)}…`
+                            : issue.element}
                         </a>
                       ) : (
-                        <code>{issue.element}</code>
+                        <code title={issue.element}>
+                          {issue.element.length > 60
+                            ? `${issue.element.slice(0, 59)}…`
+                            : issue.element}
+                        </code>
                       ))}
                   </li>
                 ))}

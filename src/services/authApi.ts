@@ -16,14 +16,21 @@ interface AuthResponse {
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(apiUrl(`/api/auth${path}`), {
-    headers: { "Content-Type": "application/json", ...options?.headers },
-    ...options,
-  });
+  let res: Response;
+  try {
+    res = await fetch(apiUrl(`/api/auth${path}`), {
+      headers: { "Content-Type": "application/json", ...options?.headers },
+      ...options,
+    });
+  } catch {
+    throw new Error(
+      "Cannot reach the AppLens API. Run `npm run dev` and keep it open (API on port 3001).",
+    );
+  }
 
-  const data = await res.json().catch(() => ({}));
+  const data = (await res.json().catch(() => ({}))) as { error?: string };
   if (!res.ok) {
-    throw new Error(data.error || "Request failed");
+    throw new Error(data.error || `Request failed (${res.status})`);
   }
   return data as T;
 }

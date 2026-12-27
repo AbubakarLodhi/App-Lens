@@ -17,13 +17,14 @@ router.get("/check-link", async (req, res) => {
 router.post("/check-links", async (req, res) => {
   const links = Array.isArray(req.body?.links) ? req.body.links : [];
   const auth = req.body?.auth ?? null;
+  const cookieHeader = typeof req.body?.cookieHeader === "string" ? req.body.cookieHeader : "";
 
   if (links.length === 0) {
     return res.status(400).json({ error: "Missing links array." });
   }
 
   try {
-    const results = await checkAllLinksAuthenticated(links, auth);
+    const results = await checkAllLinksAuthenticated(links, auth, { cookieHeader });
     res.json({ results });
   } catch (err) {
     res.status(500).json({

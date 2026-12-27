@@ -16,6 +16,8 @@ const CHROME_PATHS = [
   "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
 ];
 
+const DEFAULT_CLOSE_TIMEOUT_MS = 8000;
+
 export function findChromeExecutable() {
   if (process.env.PUPPETEER_EXECUTABLE_PATH && existsSync(process.env.PUPPETEER_EXECUTABLE_PATH)) {
     return process.env.PUPPETEER_EXECUTABLE_PATH;
@@ -50,6 +52,102 @@ async function waitForDebugPort(port, timeoutMs = 45000) {
   throw new Error("Chrome did not start in time.");
 }
 
+function withTimeout(promise, timeoutMs, label = "operation") {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise).finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+    }),
+  ]);
+}
+
+/** Attach debug-port / PID so we can force-kill if close hangs. */
+export function tagChromeProcess(browser, { port, child } = {}) {
+  if (!browser) return browser;
+  if (port != null) browser._applensDebugPort = port;
+  if (child?.pid) browser._applensChromePid = child.pid;
+  return browser;
+}
+
+function resolveChromePid(browser) {
+  if (!browser) return null;
+  if (browser._applensChromePid) return browser._applensChromePid;
+  try {
+    const proc = typeof browser.process === "function" ? browser.process() : null;
+    return proc?.pid ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function forceKillChrome(browser) {
+  const pid = resolveChromePid(browser);
+  if (pid) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      // already gone
+    }
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // already gone
+    }
+    return;
+  }
+
+  const port = browser?._applensDebugPort;
+  if (!port || process.platform === "win32") return;
+
+  try {
+    spawn("sh", ["-c", `lsof -ti tcp:${port} 2>/dev/null | xargs kill -9 2>/dev/null`], {
+      detached: true,
+      stdio: "ignore",
+    }).unref();
+  } catch {
+    // best effort
+  }
+}
+
+/**
+ * Close Chrome reliably. Large sites can hang forever on browser.close();
+ * after timeout we disconnect and force-kill the process.
+ */
+export async function closeBrowserSafely(browser, options = {}) {
+  if (!browser) return;
+  const { timeoutMs = DEFAULT_CLOSE_TIMEOUT_MS, log } = options;
+
+  try {
+    const pages = await withTimeout(browser.pages(), 2000, "list pages").catch(() => []);
+    await Promise.all(
+      (pages || []).map((page) =>
+        withTimeout(page.close({ runBeforeUnload: false }), 1500, "close page").catch(() => {}),
+      ),
+    );
+  } catch {
+    // continue to browser close
+  }
+
+  try {
+    await withTimeout(browser.close(), timeoutMs, "browser.close");
+    return;
+  } catch (err) {
+    log?.(
+      `Chrome did not close cleanly (${err instanceof Error ? err.message : "timeout"}) — forcing shutdown.`,
+    );
+  }
+
+  try {
+    await browser.disconnect();
+  } catch {
+    // ignore
+  }
+
+  forceKillChrome(browser);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+}
+
 /** List open tabs via Chrome DevTools — no Puppeteer attach (Cloudflare-safe while waiting). */
 export async function listChromeDebugTabs(port) {
   const res = await fetch(`http://127.0.0.1:${port}/json/list`);
@@ -58,15 +156,16 @@ export async function listChromeDebugTabs(port) {
 }
 
 export async function connectToChrome(port) {
-  return puppeteerCore.connect({
+  const browser = await puppeteerCore.connect({
     browserURL: `http://127.0.0.1:${port}`,
     defaultViewport: null,
   });
+  return tagChromeProcess(browser, { port });
 }
 
 /**
  * Open real Chrome without Puppeteer attached — Cloudflare sees a normal browser.
- * Returns { browser, port, userDataDir } after connecting post-login.
+ * Returns { port, userDataDir, child } after Chrome is ready.
  */
 export async function launchDetachedChrome(startUrl, options = {}) {
   const executablePath = findChromeExecutable();
@@ -85,6 +184,7 @@ export async function launchDetachedChrome(startUrl, options = {}) {
     "--no-default-browser-check",
     "--disable-sync",
     "--start-maximized",
+    "--disable-blink-features=AutomationControlled",
   ];
   if (startUrl) args.push(startUrl);
 
@@ -131,6 +231,7 @@ export async function launchBrowser(options = {}) {
     "--disable-setuid-sandbox",
     "--disable-dev-shm-usage",
     "--window-size=1280,900",
+    "--disable-blink-features=AutomationControlled",
   ];
   if (!headless) {
     args.push("--start-maximized");

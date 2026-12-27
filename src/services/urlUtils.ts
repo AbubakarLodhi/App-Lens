@@ -45,3 +45,18 @@ export function isSameOrigin(url: string): boolean {
     return false;
   }
 }
+
+/** Short label for cards/tables — path only, full URL in title/tooltip. */
+export function formatDisplayUrl(url: string | null | undefined, maxLen = 48): string {
+  if (!url?.trim()) return "—";
+  try {
+    const parsed = new URL(url);
+    const path = `${parsed.pathname}${parsed.search}${parsed.hash}` || "/";
+    const label = path === "/" ? parsed.hostname : path;
+    if (label.length <= maxLen) return label;
+    return `${label.slice(0, maxLen - 1)}…`;
+  } catch {
+    if (url.length <= maxLen) return url;
+    return `${url.slice(0, maxLen - 1)}…`;
+  }
+}

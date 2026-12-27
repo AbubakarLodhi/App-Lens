@@ -13,6 +13,7 @@ dist-ssr
 *.local
 .env
 data/
+uploads/
 
 # Editor directories and files
 .vscode/*

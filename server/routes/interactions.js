@@ -28,12 +28,16 @@ router.post("/run-test-interactions", async (req, res) => {
   }
 
   try {
-    const result = await runTestInteractions({ url, auth, wait, tests });
+    const cappedTests = tests.slice(0, 40);
+    const result = await runTestInteractions({ url, auth, wait, tests: cappedTests });
     res.json(result);
   } catch (err) {
-    res.status(500).json({
-      error: err instanceof Error ? err.message : "Test interaction run failed.",
-    });
+    const message = err instanceof Error ? err.message : "Test interaction run failed.";
+    // Still return whatever we can so the client does not hang on empty body.
+    if (/timed out/i.test(message)) {
+      return res.status(504).json({ error: message, results: [] });
+    }
+    res.status(500).json({ error: message });
   }
 });
 

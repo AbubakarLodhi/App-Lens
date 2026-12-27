@@ -10,6 +10,8 @@ const TURNSTILE_SELECTORS = [
   "#cf-turnstile",
   ".cf-turnstile",
   'iframe[src*="turnstile"]',
+  'iframe[src*="challenges.cloudflare"]',
+  'iframe[title*="Cloudflare" i]',
   'input[name="cf-turnstile-response"]',
 ];
 const FULL_PAGE_CHALLENGE_SELECTORS = [

@@ -1,5 +1,5 @@
 import { detectModalState, dismissOpenModal } from "./buttonExplorer.js";
-import { launchBrowser } from "./puppeteerUtils.js";
+import { closeBrowserSafely, launchBrowser } from "./puppeteerUtils.js";
 import { isAuthEnabled, performLogin } from "./siteAuth.js";
 import {
   STATE_WAIT_MS,
@@ -11,6 +11,16 @@ import {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withTimeout(promise, timeoutMs, label = "operation") {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise).finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+    }),
+  ]);
 }
 
 async function scrollToUrlHash(page, url) {
@@ -25,7 +35,7 @@ async function scrollToUrlHash(page, url) {
         document.querySelector(`[id="${id}" i]`);
       target?.scrollIntoView({ block: "start", behavior: "instant" });
     }, hash);
-    await sleep(500);
+    await sleep(250);
   } catch {
     // ignore invalid URL
   }
@@ -37,11 +47,13 @@ async function scrollSelectorIntoView(page, selector) {
   await handle.evaluate((el) => {
     el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
   });
-  await sleep(350);
+  await sleep(200);
   return true;
 }
 
-const DEFAULT_WAIT_MS = 5000;
+const DEFAULT_WAIT_MS = 4000;
+const MAX_RUN_MS = 90_000;
+const PER_TEST_MS = 12_000;
 
 function sampleValidValue(inputType, pattern) {
   const type = (inputType || "text").toLowerCase();
@@ -65,13 +77,20 @@ function sampleInvalidValue(inputType) {
 }
 
 async function fillInput(page, handle, value) {
-  await handle.click({ clickCount: 3 });
-  await handle.evaluate((el) => {
-    el.value = "";
-  });
-  if (value) {
-    await handle.type(value, { delay: 20 });
-  }
+  await withTimeout(
+    handle.evaluate((el, nextValue) => {
+      el.focus();
+      el.value = "";
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      if (nextValue) {
+        el.value = nextValue;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }, value),
+    4000,
+    "fill input",
+  );
 }
 
 async function getModalContext(page, selector) {
@@ -94,6 +113,14 @@ async function getModalContext(page, selector) {
   }, selector);
 }
 
+async function safeClick(page, handle) {
+  await Promise.all([
+    page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: STATE_WAIT_MS }).catch(() => null),
+    withTimeout(handle.click().catch(() => {}), 5000, "click").catch(() => {}),
+  ]);
+  await sleep(250);
+}
+
 async function runClickTest(page, selector) {
   await scrollSelectorIntoView(page, selector);
 
@@ -111,8 +138,7 @@ async function runClickTest(page, selector) {
   const beforeUrl = page.url();
   const prefix = reveal.trigger ? `Opened via "${reveal.trigger}", then ` : "";
 
-  await handle.click().catch(() => {});
-  await sleep(400);
+  await safeClick(page, handle);
 
   if (modalContext.inModal && modalContext.isCloseLike && modalContext.modalSelector) {
     const closed = await waitForModalClosed(page, modalContext.modalSelector, STATE_WAIT_MS);
@@ -124,11 +150,7 @@ async function runClickTest(page, selector) {
     }
   }
 
-  const urlChanged = await page
-    .waitForFunction((prev) => window.location.href !== prev, { timeout: STATE_WAIT_MS }, beforeUrl)
-    .then(() => true)
-    .catch(() => false);
-
+  const urlChanged = page.url() !== beforeUrl;
   if (urlChanged) {
     return { status: "pass", detail: `${prefix}Click navigated to ${page.url()}` };
   }
@@ -156,7 +178,7 @@ async function runClickTest(page, selector) {
     return { status: "pass", detail: `${prefix}Opened project details panel` };
   }
 
-  const stillInteractable = await waitForElementInteractable(page, selector, 1500);
+  const stillInteractable = await waitForElementInteractable(page, selector, 1200);
   if (stillInteractable) {
     return {
       status: "pass",
@@ -378,11 +400,7 @@ async function runLinkNavigateTest(page, selector) {
   const href = await handle.evaluate((el) => el.getAttribute("href")?.trim() ?? "");
   const beforeUrl = page.url();
 
-  await Promise.all([
-    page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: STATE_WAIT_MS }).catch(() => null),
-    handle.click().catch(() => {}),
-  ]);
-  await sleep(500);
+  await safeClick(page, handle);
 
   const afterUrl = page.url();
   if (afterUrl !== beforeUrl) {
@@ -443,7 +461,7 @@ async function runSingleTest(page, test) {
 
 /**
  * Run browser interaction tests in a single Puppeteer session.
- * @param {{ url: string, auth?: object|null, wait?: number, tests: Array<{ id: string, kind: string, selector?: string }> }} options
+ * Hard wall-clock limit so big suites cannot hang AppLens forever.
  */
 export async function runTestInteractions({ url, auth, wait = DEFAULT_WAIT_MS, tests }) {
   if (!url) throw new Error("Missing url parameter.");
@@ -453,13 +471,25 @@ export async function runTestInteractions({ url, auth, wait = DEFAULT_WAIT_MS, t
 
   const browser = await launchBrowser();
   const results = [];
+  const startedAt = Date.now();
+  let timedOut = false;
 
   try {
     const page = await browser.newPage();
+    page.setDefaultTimeout(STATE_WAIT_MS);
+    page.setDefaultNavigationTimeout(30000);
     await page.setViewport({ width: 1280, height: 900 });
 
     if (isAuthEnabled(auth)) {
-      await performLogin(page, { ...auth, targetUrl: url }, { navigateToTarget: true });
+      await withTimeout(
+        performLogin(
+          page,
+          { ...auth, targetUrl: url },
+          { navigateToTarget: true, forceAuto: true, liveScan: false },
+        ),
+        45000,
+        "login for test interactions",
+      );
     } else {
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
     }
@@ -467,20 +497,45 @@ export async function runTestInteractions({ url, auth, wait = DEFAULT_WAIT_MS, t
     await scrollToUrlHash(page, url);
 
     for (const test of tests) {
-      const outcome = await runSingleTest(page, test);
+      if (Date.now() - startedAt > MAX_RUN_MS) {
+        timedOut = true;
+        break;
+      }
+
+      const outcome = await withTimeout(
+        runSingleTest(page, test),
+        PER_TEST_MS,
+        `test ${test.id}`,
+      ).catch((err) => ({
+        status: "fail",
+        detail: err instanceof Error ? err.message : "Test timed out",
+      }));
+
       results.push({ id: test.id, ...outcome });
+
       if (test.kind === "click") {
-        await dismissOpenModal(page);
+        await withTimeout(dismissOpenModal(page), 3000, "dismiss modal").catch(() => {});
       }
       if (test.kind === "link-navigate" && page.url() !== url) {
         await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 }).catch(() => {});
-        await waitForPageReady(page, wait);
+        await waitForPageReady(page, Math.min(wait, 2500));
         await scrollToUrlHash(page, url);
       }
     }
+
+    if (timedOut) {
+      const remaining = tests.slice(results.length);
+      for (const test of remaining) {
+        results.push({
+          id: test.id,
+          status: "skipped",
+          detail: "Skipped — browser test budget reached so the scan could finish",
+        });
+      }
+    }
   } finally {
-    await browser.close();
+    await closeBrowserSafely(browser, { timeoutMs: 5000 });
   }
 
-  return { results };
+  return { results, timedOut };
 }

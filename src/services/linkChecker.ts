@@ -269,27 +269,32 @@ export async function checkAllLinks(
   links: { url: string; text: string }[],
   onProgress?: (completed: number, total: number) => void,
 ): Promise<LinkCheckResult[]> {
-  const results: LinkCheckResult[] = [];
-  const sorted = [...links].sort((a, b) => a.url.localeCompare(b.url));
+  const CONCURRENCY = 10;
+  const MAX_LINKS = 60;
+  const sorted = [...links].sort((a, b) => a.url.localeCompare(b.url)).slice(0, MAX_LINKS);
+  const results: LinkCheckResult[] = new Array(sorted.length);
+  let nextIndex = 0;
+  let completed = 0;
 
-  for (let i = 0; i < sorted.length; i++) {
-    const link = sorted[i];
-    results.push({
-      url: link.url,
-      text: link.text,
-      status: "pending",
-      responseTime: null,
-    });
-
-    const result = await checkLink(link.url, link.text);
-    results[i] = result;
-    onProgress?.(i + 1, sorted.length);
-
-    if (i < sorted.length - 1) {
-      await new Promise((resolve) => setTimeout(resolve, 150));
+  async function worker() {
+    while (nextIndex < sorted.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      const link = sorted[index];
+      results[index] = {
+        url: link.url,
+        text: link.text,
+        status: "pending",
+        responseTime: null,
+      };
+      results[index] = await checkLink(link.url, link.text);
+      completed += 1;
+      onProgress?.(completed, sorted.length);
     }
   }
 
+  const pool = Math.max(1, Math.min(CONCURRENCY, sorted.length || 1));
+  await Promise.all(Array.from({ length: pool }, () => worker()));
   return results;
 }
 
@@ -298,13 +303,15 @@ export async function checkAllLinksAuthenticated(
   auth: ProjectSiteAuth,
   onProgress?: (completed: number, total: number) => void,
   scanUrl?: string,
+  cookieHeader?: string,
 ): Promise<LinkCheckResult[]> {
   const res = await fetch(apiUrl("/api/check-links"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      links,
+      links: links.slice(0, 60),
       auth: authPayload(auth, scanUrl),
+      cookieHeader: cookieHeader || "",
     }),
   });
 
@@ -332,6 +339,6 @@ export async function checkAllLinksAuthenticated(
     error: row.error,
   }));
 
-  onProgress?.(results.length, links.length);
+  onProgress?.(results.length, Math.min(links.length, 60));
   return results;
 }

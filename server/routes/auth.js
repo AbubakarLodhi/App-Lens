@@ -7,6 +7,7 @@ import {
   findUserByProvider,
   toPublicUser,
   updateLastLogin,
+  updateUserProfile,
   listUsers,
 } from "../db.js";
 import {
@@ -94,7 +95,13 @@ router.post("/google", async (req, res) => {
       avatar: profile.avatar,
     });
   } else {
-    updateLastLogin(user.id);
+    // Always refresh Google name + photo on login (fixes old email-prefix / null avatar).
+    user = updateUserProfile(user.id, {
+      name: profile.name,
+      avatar: profile.avatar,
+      provider: "google",
+      providerId: profile.providerId,
+    });
   }
 
   res.json(authResponse(user));

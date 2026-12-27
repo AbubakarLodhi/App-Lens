@@ -47,6 +47,7 @@ export async function waitForScanJob(
 ): Promise<ScanJobSnapshot> {
   const pollMs = options?.pollMs ?? 450;
   const signal = options?.signal;
+  let closingSince: number | null = null;
 
   while (true) {
     throwIfAborted(signal);
@@ -61,6 +62,20 @@ export async function waitForScanJob(
     }
     if (job.status === "error") {
       throw new Error(job.error || "Scan failed.");
+    }
+
+    const lastMessage = job.steps[job.steps.length - 1]?.message ?? "";
+    const isClosing = /closing chrome|forcing shutdown/i.test(lastMessage);
+    if (isClosing) {
+      if (closingSince == null) closingSince = Date.now();
+      // Server force-kills after ~8s; allow a little buffer before failing the poll.
+      if (Date.now() - closingSince > 45000) {
+        throw new Error(
+          "Scan finished capturing pages but Chrome did not close in time. Try Scan Now again.",
+        );
+      }
+    } else {
+      closingSince = null;
     }
 
     await sleep(pollMs, signal);

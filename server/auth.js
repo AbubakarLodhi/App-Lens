@@ -35,9 +35,23 @@ export function decodeGoogleDevToken(credential) {
     return {
       providerId: decoded.sub,
       email: decoded.email,
-      name: decoded.email.split("@")[0],
-      avatar: null,
+      name: decoded.name || decoded.email.split("@")[0],
+      avatar: decoded.picture || null,
     };
+  } catch {
+    return null;
+  }
+}
+
+function decodeJwtPayload(credential) {
+  try {
+    const parts = credential.split(".");
+    if (parts.length < 2) return null;
+    const padded = parts[1] + "=".repeat((4 - (parts[1].length % 4)) % 4);
+    const json = Buffer.from(padded.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString(
+      "utf8",
+    );
+    return JSON.parse(json);
   } catch {
     return null;
   }
@@ -47,17 +61,40 @@ export async function verifyGoogleToken(credential) {
   const devProfile = decodeGoogleDevToken(credential);
   if (devProfile) return devProfile;
 
+  const claims = decodeJwtPayload(credential);
+
   const res = await fetch(
     `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`,
   );
   if (!res.ok) return null;
   const data = await res.json();
-  if (!data.email) return null;
+  const email = data.email || claims?.email;
+  if (!email) return null;
+
+  const expectedAudience = (
+    process.env.GOOGLE_CLIENT_ID ||
+    process.env.VITE_GOOGLE_CLIENT_ID ||
+    ""
+  ).trim();
+  if (
+    expectedAudience.endsWith(".apps.googleusercontent.com") &&
+    data.aud &&
+    data.aud !== expectedAudience
+  ) {
+    return null;
+  }
+
+  const name =
+    data.name ||
+    claims?.name ||
+    [claims?.given_name, claims?.family_name].filter(Boolean).join(" ").trim() ||
+    email.split("@")[0];
+
   return {
-    providerId: data.sub,
-    email: data.email,
-    name: data.name || data.email.split("@")[0],
-    avatar: data.picture || null,
+    providerId: data.sub || claims?.sub,
+    email,
+    name,
+    avatar: data.picture || claims?.picture || null,
   };
 }
 

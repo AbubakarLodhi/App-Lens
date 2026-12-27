@@ -1,5 +1,5 @@
 import { appendScanJobStep, isScanJobCancelled, registerScanJobBrowser } from "./scanJobs.js";
-import { launchBrowser, newPreparedPage } from "./puppeteerUtils.js";
+import { closeBrowserSafely, launchBrowser, newPreparedPage } from "./puppeteerUtils.js";
 import {
   authenticateForScan,
   isAuthEnabled,
@@ -17,6 +17,7 @@ import {
   sortConsoleEntries,
   toConsoleEntry,
 } from "./uiCapture.js";
+import { apiCallsFromStore, attachApiNetworkCapture } from "./networkCapture.js";
 
 export const MAX_FULL_SITE_PAGES = 25;
 export const MAX_SAME_ORIGIN_CRAWL_PAGES = 12;
@@ -171,14 +172,23 @@ export async function crawlSiteFromUrl(startUrl, options = {}) {
   }
 
   const { consoleEntries, push } = createConsoleCollector();
+  const apiCallStore = new Map();
   const pages = [];
+  /** @type {(() => void) | null} */
+  let detachApiCapture = null;
+
+  const attachPageListeners = (targetUrl) => {
+    attachConsoleListeners(page, targetUrl, push);
+    if (detachApiCapture) detachApiCapture();
+    detachApiCapture = attachApiNetworkCapture(page, targetUrl, apiCallStore);
+  };
 
   try {
     const origin = new URL(startUrl).origin;
     const entryUrl = resolvePostLoginTargetUrl(startUrl, auth?.loginUrl || startUrl);
     const skipLoginPaths = isAuthEnabled(auth);
 
-    attachConsoleListeners(page, entryUrl, push);
+    attachPageListeners(entryUrl);
 
     let firstUrl = entryUrl;
     if (isAuthEnabled(auth)) {
@@ -234,7 +244,7 @@ export async function crawlSiteFromUrl(startUrl, options = {}) {
       page.removeAllListeners("console");
       page.removeAllListeners("pageerror");
       page.removeAllListeners("response");
-      attachConsoleListeners(page, targetUrl, push);
+      attachPageListeners(targetUrl);
 
       let response = null;
       if (pages.length > 0 || !isAuthEnabled(auth)) {
@@ -340,6 +350,29 @@ export async function crawlSiteFromUrl(startUrl, options = {}) {
       enqueueInOrder(queue, visited, nextFromButtons);
     }
 
+    const apiCalls = apiCallsFromStore(apiCallStore);
+    if (apiCalls.length > 0) {
+      const failed = apiCalls.filter((a) => !a.passed).length;
+      log(
+        `API check — observed ${apiCalls.length} API request(s) during scan (${apiCalls.length - failed} passed, ${failed} failed).`,
+      );
+    } else {
+      log("API check — no XHR/fetch API requests observed during this scan.");
+    }
+
+    let cookieHeader = "";
+    try {
+      const { getCookieHeader } = await import("./siteAuth.js");
+      cookieHeader = await Promise.race([
+        getCookieHeader(page),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("cookie read timeout")), 4000),
+        ),
+      ]);
+    } catch {
+      cookieHeader = "";
+    }
+
     if (liveScan) {
       log(`Finished capturing ${pages.length} page(s). Closing Chrome...`);
     }
@@ -351,9 +384,21 @@ export async function crawlSiteFromUrl(startUrl, options = {}) {
       consoleEntries: sortConsoleEntries(consoleEntries),
       liveScan,
       chatbotProbe: chatbotProbeResult,
+      apiCalls,
+      cookieHeader,
     };
   } finally {
-    await browser.close();
+    if (detachApiCapture) {
+      try {
+        detachApiCapture();
+      } catch {
+        // ignore
+      }
+    }
+    await closeBrowserSafely(browser, {
+      timeoutMs: 8000,
+      log: liveScan ? log : undefined,
+    });
     if (liveScan) {
       log("Chrome closed — returning to AppLens.");
     }

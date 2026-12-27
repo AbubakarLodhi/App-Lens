@@ -292,6 +292,7 @@ export type IssueCategory =
   | "seo"
   | "forms"
   | "performance"
+  | "api-tests"
   | "general";
 
 export type IssueSeverity = "critical" | "high" | "medium" | "low";
@@ -340,6 +341,37 @@ export interface PageAnalysis {
   buttonClicks?: ButtonClickResult[];
   /** Chatbot probe — test message sent and relevance check. */
   chatbotProbe?: ChatbotProbeResult | null;
+  /** APIs observed during Scan Now (XHR/fetch) with pass/fail. */
+  apiTests?: DiscoveredApiResult[];
+  apiTestSummary?: {
+    total: number;
+    passed: number;
+    failed: number;
+    passRate: number;
+  };
+}
+
+export interface DiscoveredApiResult {
+  id: string;
+  name: string;
+  method: string;
+  url: string;
+  /** What this API is typically used for */
+  purpose?: string;
+  passed: boolean;
+  status: "pass" | "fail" | string;
+  actualStatus: number | null;
+  expectedStatus: number;
+  /** Human-readable pass rule, e.g. "HTTP 200–399" */
+  expectedRule?: string;
+  responseTimeMs: number | null;
+  error: string | null;
+  /** Pass/fail explanation including what should pass */
+  detail?: string | null;
+  pageUrl?: string;
+  resourceType?: string;
+  contentType?: string;
+  responsePreview?: string;
 }
 
 export const ISSUE_CATEGORY_LABELS: Record<IssueCategory, string> = {
@@ -350,6 +382,7 @@ export const ISSUE_CATEGORY_LABELS: Record<IssueCategory, string> = {
   seo: "SEO",
   forms: "Forms",
   performance: "Performance",
+  "api-tests": "API Tests",
   general: "General",
 };
 

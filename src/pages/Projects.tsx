@@ -246,7 +246,7 @@ export default function Projects() {
                   type="url"
                   value={form.baseUrl}
                   onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
-                  placeholder="https://app.example.com/dashboard"
+                  placeholder="Paste the site homepage or dashboard URL"
                 />
                 <span className="hint">
                   Page to open after login (dashboard or homepage), not the /login page.
@@ -302,7 +302,7 @@ export default function Projects() {
                   <textarea
                     value={customUrlsText}
                     onChange={(e) => setCustomUrlsText(e.target.value)}
-                    placeholder={"https://app.example.com/dashboard\nhttps://app.example.com/settings"}
+                    placeholder="Paste extra page URLs here, one per line"
                     rows={3}
                   />
                   <span className="hint">Optional. One URL per line for full-site scans.</span>
@@ -349,7 +349,7 @@ export default function Projects() {
                         type="url"
                         value={siteAuth.loginUrl}
                         onChange={(e) => setSiteAuth({ ...siteAuth, loginUrl: e.target.value })}
-                        placeholder={form.baseUrl || "https://app.example.com/login"}
+                        placeholder="Leave blank to use Base URL /login"
                       />
                       <span className="hint">Leave blank to use the Base URL / common paths like /login.</span>
                     </label>
@@ -368,7 +368,7 @@ export default function Projects() {
                           type={showSitePassword ? "text" : "password"}
                           value={siteAuth.password}
                           onChange={(e) => setSiteAuth({ ...siteAuth, password: e.target.value })}
-                          placeholder={editingId ? "Leave blank to keep saved password" : ""}
+                          placeholder={editingId ? "Keep current password" : "Enter password"}
                           autoComplete="new-password"
                         />
                         <button
@@ -403,7 +403,7 @@ export default function Projects() {
                         </button>
                       </div>
                     </label>
-                    <label className="full-width">
+                    <label>
                       <span className="field-label">Account role</span>
                       <select
                         value={siteAuth.loginRole || "user"}
@@ -418,7 +418,7 @@ export default function Projects() {
                         <option value="expert">Expert</option>
                         <option value="publisher">Publisher</option>
                       </select>
-                      <span className="hint">Only needed if the login page asks for User / Expert / Publisher.</span>
+                      <span className="hint">Only if login asks for User / Expert / Publisher.</span>
                     </label>
 
                     <label className="option-card full-width">
@@ -430,7 +430,7 @@ export default function Projects() {
                       <span>
                         <strong>Force manual sign-in</strong>
                         <small>
-                          Keep off for automatic login. Turn on only for Cloudflare sites, or if auto login fails.
+                          Keep off for auto login with saved email/password. Turn on only if auto-login fails.
                         </small>
                       </span>
                     </label>
@@ -439,37 +439,44 @@ export default function Projects() {
                       <summary>Advanced options</summary>
                       <div className="auth-advanced-body">
                         <label className="full-width">
-                          <span className="field-label">Cloudflare cookie</span>
+                          <span className="field-label">Cloudflare cookie (cf_clearance)</span>
                           <input
                             value={siteAuth.cfClearance ?? ""}
                             onChange={(e) => setSiteAuth({ ...siteAuth, cfClearance: e.target.value })}
-                            placeholder="Optional cf_clearance value"
+                            placeholder="Paste cf_clearance value from your browser"
                             autoComplete="off"
                           />
+                          <span className="hint">
+                            Optional. Paste only if Cloudflare still blocks after Turnstile. AppLens opens
+                            normal Chrome for auto sign-in.
+                          </span>
                         </label>
                         <label>
                           <span className="field-label">Username selector</span>
                           <input
                             value={siteAuth.usernameSelector}
                             onChange={(e) => setSiteAuth({ ...siteAuth, usernameSelector: e.target.value })}
-                            placeholder='input[name="email"]'
+                            placeholder='input[type="email"]'
                           />
+                          <span className="hint">CSS selector only — not your email. Leave blank to auto-detect.</span>
                         </label>
                         <label>
                           <span className="field-label">Password selector</span>
                           <input
                             value={siteAuth.passwordSelector}
                             onChange={(e) => setSiteAuth({ ...siteAuth, passwordSelector: e.target.value })}
-                            placeholder="input[type=password]"
+                            placeholder='input[type="password"]'
                           />
+                          <span className="hint">CSS selector only — not your password. Leave blank to auto-detect.</span>
                         </label>
-                        <label>
+                        <label className="full-width">
                           <span className="field-label">Submit selector</span>
                           <input
                             value={siteAuth.submitSelector}
                             onChange={(e) => setSiteAuth({ ...siteAuth, submitSelector: e.target.value })}
                             placeholder='button[type="submit"]'
                           />
+                          <span className="hint">CSS selector for the Sign in button. Leave blank to auto-detect.</span>
                         </label>
                       </div>
                     </details>
@@ -519,7 +526,6 @@ export default function Projects() {
             >
               <h3>{project.name}</h3>
               <p>{project.description || "No description"}</p>
-              <small>{project.baseUrl}</small>
               <div className="project-badges">
                 <span className={`scope-badge ${(project.scanScope ?? "homepage") === "full-site" ? "scope-full" : "scope-home"}`}>
                   {(project.scanScope ?? "homepage") === "full-site" ? "Full-site scan" : "Homepage only"}

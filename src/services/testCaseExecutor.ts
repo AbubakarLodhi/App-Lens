@@ -388,15 +388,27 @@ function resolveInteractionUrl(baseUrl: string, testCases: TestCase[]): string {
 
 async function loadInteractionResults(
   testCases: TestCase[],
+  analysis: PageAnalysis,
   url: string,
   siteAuth?: ProjectSiteAuth | null,
+  signal?: AbortSignal,
 ): Promise<Map<string, ExecutionOutcome>> {
   const interactionUrl = resolveInteractionUrl(url, testCases);
+  const results = new Map<string, ExecutionOutcome>();
   const specs: InteractionTestSpec[] = [];
 
+  // Prefer scan evidence for clicks already exercised during crawl.
   for (const tc of testCases) {
     const kind = classifyInteractionKind(tc);
     if (!kind) continue;
+
+    if (kind === "click") {
+      const scanClick = findScanButtonClick(tc, analysis);
+      if (scanClick) {
+        results.set(tc.id, scanClickOutcome(scanClick));
+        continue;
+      }
+    }
 
     const selector = extractTestSelector(tc) ?? undefined;
     if (kind !== "form-positive" && kind !== "form-negative" && !selector) continue;
@@ -404,11 +416,28 @@ async function loadInteractionResults(
     specs.push({ id: tc.id, kind, selector });
   }
 
-  const results = new Map<string, ExecutionOutcome>();
-  if (specs.length === 0) return results;
+  // Cap browser re-runs so big sites finish instead of replaying every interaction.
+  const MAX_BROWSER_SPECS = 20;
+  const priority = (kind: InteractionKind) => {
+    if (kind.startsWith("form")) return 0;
+    if (kind.startsWith("input")) return 1;
+    if (kind === "link-navigate") return 2;
+    if (kind === "image-load") return 3;
+    return 4;
+  };
+  specs.sort((a, b) => priority(a.kind) - priority(b.kind));
+  const toRun = specs.slice(0, MAX_BROWSER_SPECS);
+  for (const skipped of specs.slice(MAX_BROWSER_SPECS)) {
+    results.set(skipped.id, {
+      status: "skipped",
+      detail: "Skipped — enough browser checks already scheduled for this scan",
+    });
+  }
+
+  if (toRun.length === 0) return results;
 
   try {
-    const apiResults = await runTestInteractionsApi(interactionUrl, specs, siteAuth);
+    const apiResults = await runTestInteractionsApi(interactionUrl, toRun, siteAuth, signal);
     for (const row of apiResults) {
       const status = row.status as TestStatus;
       if (["pass", "fail", "skipped", "blocked", "not-run"].includes(status)) {
@@ -418,8 +447,10 @@ async function loadInteractionResults(
   } catch (err) {
     const detail =
       err instanceof Error ? err.message : "Browser interaction API unavailable";
-    for (const spec of specs) {
-      results.set(spec.id, { status: "skipped", detail });
+    for (const spec of toRun) {
+      if (!results.has(spec.id)) {
+        results.set(spec.id, { status: "skipped", detail });
+      }
     }
   }
 
@@ -431,8 +462,15 @@ export async function executeTestCasesFull(
   analysis: PageAnalysis,
   url: string,
   siteAuth?: ProjectSiteAuth | null,
+  signal?: AbortSignal,
 ): Promise<TestCase[]> {
-  const interactionResults = await loadInteractionResults(testCases, url, siteAuth);
+  const interactionResults = await loadInteractionResults(
+    testCases,
+    analysis,
+    url,
+    siteAuth,
+    signal,
+  );
   const executedAt = new Date().toISOString();
 
   return testCases.map((tc) => {

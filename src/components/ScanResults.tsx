@@ -1,9 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import AccessibilityHref from "./AccessibilityHref";
 import IssuesReport from "./IssuesReport";
-import TestCasesReportTable from "./TestCasesReportTable";
-import TestCasesFlowTable from "./TestCasesFlowTable";
 import { useApp } from "../context/AppContext";
 import { explainBrokenLink, isBrokenLink } from "../services/linkChecker";
 import { filterTestCasesForTargetUrl } from "../services/testCaseGenerator";
@@ -11,6 +9,54 @@ import { exportTestCasesToExcel } from "../services/excelService";
 import { continueManualLoginRemote } from "../services/liveScan";
 import { useTestRerun } from "../hooks/useTestRerun";
 import { rgbToHex } from "../services/uiInspector";
+import { formatDisplayUrl } from "../services/urlUtils";
+
+type DetailTab = "problems" | "tests" | "links" | "apis" | "health" | "more";
+
+function ResultPanel({
+  id,
+  title,
+  summary,
+  badge,
+  badgeTone,
+  open,
+  onToggle,
+  children,
+}: {
+  id: DetailTab;
+  title: string;
+  summary: string;
+  badge?: string;
+  badgeTone?: "ok" | "warn" | "bad" | "neutral";
+  open: boolean;
+  onToggle: (id: DetailTab) => void;
+  children: ReactNode;
+}) {
+  return (
+    <section className={`result-panel ${open ? "is-open" : ""}`}>
+      <button
+        type="button"
+        className="result-panel-toggle"
+        aria-expanded={open}
+        onClick={() => onToggle(id)}
+      >
+        <span className="result-panel-title">
+          <span className="result-panel-chevron" aria-hidden="true">
+            {open ? "▾" : "▸"}
+          </span>
+          {title}
+        </span>
+        <span className="result-panel-meta">
+          <span className="result-panel-summary">{summary}</span>
+          {badge && (
+            <span className={`result-pill tone-${badgeTone ?? "neutral"}`}>{badge}</span>
+          )}
+        </span>
+      </button>
+      {open && <div className="result-panel-body">{children}</div>}
+    </section>
+  );
+}
 
 export default function ScanResults() {
   const { scanState, lastAnalysis, testCases, activeProject } = useApp();
@@ -19,6 +65,7 @@ export default function ScanResults() {
   const liveStepsRef = useRef<HTMLOListElement>(null);
   const [continueBusy, setContinueBusy] = useState(false);
   const [continueError, setContinueError] = useState<string | null>(null);
+  const [openPanel, setOpenPanel] = useState<DetailTab>("problems");
 
   const showLivePanel =
     !!scanState.liveScan ||
@@ -44,11 +91,19 @@ export default function ScanResults() {
     list.scrollTop = list.scrollHeight;
   }, [scanState.liveSteps]);
 
+  useEffect(() => {
+    if (!lastAnalysis) return;
+    const critical =
+      (lastAnalysis.issueSummary?.critical ?? 0) + (lastAnalysis.issueSummary?.high ?? 0);
+    const failedTests = lastAnalysis.executionSummary?.failed ?? 0;
+    setOpenPanel(critical > 0 || failedTests > 0 ? "problems" : "tests");
+  }, [lastAnalysis?.analyzedAt]);
+
   if (scanState.phase === "idle" && scanState.message?.toLowerCase().includes("cancelled")) {
     return (
       <div className="scan-results scan-empty">
-        <h2>Scan Cancelled</h2>
-        <p>The scan was stopped before it finished. Click <strong>Scan Now</strong> to run again.</p>
+        <h2>Scan stopped</h2>
+        <p>Nothing finished this time. Click <strong>Scan Now</strong> to try again.</p>
       </div>
     );
   }
@@ -56,11 +111,11 @@ export default function ScanResults() {
   if (scanState.phase === "error") {
     return (
       <div className="scan-results scan-error-box">
-        <h2>Automation Failed</h2>
+        <h2>Scan could not finish</h2>
         <p>{scanState.error}</p>
         <p className="hint">
-          Try: <code>/demo</code> or <code>{window.location.origin}/demo</code> for local testing.
-          For external sites use <code>npm run start</code> (Electron) or include <code>https://</code> in the URL.
+          Tip: try <code>/demo</code> for a local test page, or make sure the URL starts with{" "}
+          <code>https://</code>.
         </p>
       </div>
     );
@@ -71,10 +126,10 @@ export default function ScanResults() {
       <div className="scan-results scan-empty">
         <h2>
           {scanState.awaitingManualLogin
-            ? "Sign in via Chrome..."
+            ? "Waiting for you to sign in…"
             : scanState.liveScan
-              ? "Live Automation in Chrome..."
-              : "Automating Website..."}
+              ? "Scanning in Chrome…"
+              : "Scanning the site…"}
         </h2>
         <p>{scanState.message}</p>
         <div className="scan-progress-track" style={{ marginTop: 16 }}>
@@ -85,11 +140,11 @@ export default function ScanResults() {
             <strong>{scanState.awaitingManualLogin ? "Sign in required" : "Live steps"}</strong>
             {scanState.awaitingManualLogin ? (
               <p className="hint">
-                Sign in in Chrome first (Turnstile → email → password → Sign in). Click{" "}
-                <strong>Continue scan</strong> only after you see the dashboard — not before.
+                Finish login in Chrome, then click <strong>Continue scan</strong> when you see the
+                dashboard.
               </p>
             ) : (
-              <p className="hint">A Chrome window is running the scan. Steps appear here in real time.</p>
+              <p className="hint">Chrome is running the scan. New steps show up here.</p>
             )}
             {scanState.awaitingManualLogin && scanState.activeJobId && (
               <div style={{ marginTop: 12 }}>
@@ -99,23 +154,28 @@ export default function ScanResults() {
                   disabled={continueBusy}
                   onClick={() => void handleContinueLogin()}
                 >
-                  {continueBusy ? "Checking login..." : "Continue scan (I'm signed in)"}
+                  {continueBusy ? "Checking login…" : "Continue scan (I'm signed in)"}
                 </button>
                 {continueError && (
-                  <p className="hint" style={{ color: "var(--danger, #c00)" }}>{continueError}</p>
+                  <p className="hint" style={{ color: "var(--danger, #c00)" }}>
+                    {continueError}
+                  </p>
                 )}
               </div>
             )}
             {(scanState.liveSteps?.length ?? 0) > 0 ? (
               <ol className="live-scan-steps" ref={liveStepsRef}>
                 {scanState.liveSteps!.map((step, index) => (
-                  <li key={`${step.at}-${index}`} className={index === scanState.liveSteps!.length - 1 ? "active" : ""}>
+                  <li
+                    key={`${step.at}-${index}`}
+                    className={index === scanState.liveSteps!.length - 1 ? "active" : ""}
+                  >
                     {step.message}
                   </li>
                 ))}
               </ol>
             ) : (
-              <p className="hint">Waiting for Chrome to open...</p>
+              <p className="hint">Waiting for Chrome to open…</p>
             )}
           </div>
         )}
@@ -126,10 +186,10 @@ export default function ScanResults() {
   if (!lastAnalysis) {
     return (
       <div className="scan-results scan-empty">
-        <h2>Full Website Automation</h2>
+        <h2>Ready to scan</h2>
         <p>
-          Paste any link above. AppLens will crawl the site, analyze every component, check all links,
-          run accessibility &amp; SEO checks, and auto-create smoke, sanity, and regression test cases.
+          Paste a website URL above and click <strong>Scan Now</strong>. AppLens will check pages,
+          links, accessibility, and create tests — then show a clear summary here.
         </p>
       </div>
     );
@@ -137,24 +197,19 @@ export default function ScanResults() {
 
   const brokenLinks = lastAnalysis.links.filter(isBrokenLink);
   const okLinks = lastAnalysis.links.length - brokenLinks.length;
+  const apiTotal = lastAnalysis.apiTestSummary?.total ?? lastAnalysis.apiTests?.length ?? 0;
+  const apiFailed =
+    lastAnalysis.apiTestSummary?.failed ??
+    lastAnalysis.apiTests?.filter((a) => !a.passed).length ??
+    0;
+  const apiPassed =
+    lastAnalysis.apiTestSummary?.passed ??
+    lastAnalysis.apiTests?.filter((a) => a.passed).length ??
+    0;
 
   const autoCases = activeProject
     ? filterTestCasesForTargetUrl(testCases, activeProject.id, lastAnalysis.url, { autoOnly: true })
     : [];
-
-  const suiteCounts = {
-    smoke: autoCases.filter((tc) => tc.suite === "smoke").length,
-    sanity: autoCases.filter((tc) => tc.suite === "sanity").length,
-    regression: autoCases.filter((tc) => tc.suite === "regression").length,
-  };
-
-  const typeCounts = {
-    positive: autoCases.filter((tc) => tc.type === "positive").length,
-    negative: autoCases.filter((tc) => tc.type === "negative").length,
-    "ui-ux": autoCases.filter((tc) => tc.type === "ui-ux").length,
-    functional: autoCases.filter((tc) => tc.type === "functional").length,
-    general: autoCases.filter((tc) => tc.type === "general").length,
-  };
 
   const execution =
     lastAnalysis.executionSummary ??
@@ -178,426 +233,676 @@ export default function ScanResults() {
         }
       : null);
 
+  const issueTotal = lastAnalysis.issueSummary?.total ?? lastAnalysis.issues?.length ?? 0;
+  const criticalCount =
+    (lastAnalysis.issueSummary?.critical ?? 0) + (lastAnalysis.issueSummary?.high ?? 0);
+  const failedTests = execution?.failed ?? 0;
+  const needsAttention = issueTotal > 0 || failedTests > 0 || brokenLinks.length > 0 || apiFailed > 0;
+
+  const togglePanel = (id: DetailTab) => {
+    setOpenPanel(id);
+  };
+
+  const seoFails = [
+    !lastAnalysis.seo.hasTitle,
+    !lastAnalysis.seo.hasDescription,
+    !lastAnalysis.seo.hasH1,
+    lastAnalysis.seo.imageAltMissing > 0,
+  ].filter(Boolean).length;
+
   return (
     <div className="scan-results">
-      <div className="scan-results-header">
-        <div>
-          <h2>{lastAnalysis.title}</h2>
-          <p className="scan-url">{lastAnalysis.url}</p>
-          {lastAnalysis.description && <p className="scan-desc">{lastAnalysis.description}</p>}
-        </div>
-        <div className="scan-meta">
-          <span className={`mode-badge mode-${lastAnalysis.mode}`}>
-            {lastAnalysis.mode === "full" ? "Full Scan" : lastAnalysis.mode === "html" ? "Standard Scan" : "Basic Scan"}
-          </span>
-          <small>
-            {lastAnalysis.pages.length} page(s) · {lastAnalysis.generatedTestCaseCount} test cases ·{" "}
+      <div className={`scan-verdict ${needsAttention ? "needs-attention" : "all-clear"}`}>
+        <div className="scan-verdict-main">
+          <p className="scan-verdict-eyebrow">Scan complete</p>
+          <h2>
+            {needsAttention
+              ? criticalCount > 0
+                ? `${criticalCount} important problem${criticalCount === 1 ? "" : "s"} found`
+                : "A few things need a closer look"
+              : "Looking good — no major problems"}
+          </h2>
+          <p className="scan-verdict-url" title={lastAnalysis.url}>
+            {formatDisplayUrl(lastAnalysis.url, 64)}
+          </p>
+          <p className="scan-verdict-meta">
+            {lastAnalysis.pages.length} page{lastAnalysis.pages.length === 1 ? "" : "s"} checked ·{" "}
             {new Date(lastAnalysis.analyzedAt).toLocaleString()}
-          </small>
+          </p>
+        </div>
+        <div className="scan-verdict-score" aria-hidden="true">
+          {needsAttention ? "!" : "✓"}
         </div>
       </div>
 
       {lastAnalysis.warnings.length > 0 && (
-        <div className="alert alert-warning">
-          {lastAnalysis.warnings.map((w) => (
-            <div key={w}>{w}</div>
-          ))}
+        <div className="alert alert-warning scan-warning-compact">
+          <strong>Notes from this scan</strong>
+          <ul>
+            {lastAnalysis.warnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
         </div>
       )}
 
-      <IssuesReport analysis={lastAnalysis} />
+      <div className="scan-glance">
+        <button
+          type="button"
+          className={`glance-card ${issueTotal > 0 ? "tone-bad" : "tone-ok"}`}
+          onClick={() => setOpenPanel("problems")}
+        >
+          <span className="glance-value">{issueTotal}</span>
+          <span className="glance-label">Problems</span>
+          <span className="glance-hint">
+            {issueTotal === 0 ? "None found" : criticalCount > 0 ? `${criticalCount} urgent` : "Review list"}
+          </span>
+        </button>
+        <button
+          type="button"
+          className={`glance-card ${(execution?.failed ?? 0) > 0 ? "tone-bad" : "tone-ok"}`}
+          onClick={() => setOpenPanel("tests")}
+        >
+          <span className="glance-value">{execution ? `${execution.passRate}%` : "—"}</span>
+          <span className="glance-label">Tests passed</span>
+          <span className="glance-hint">
+            {execution
+              ? `${execution.passed} ok · ${execution.failed} failed`
+              : "No tests yet"}
+          </span>
+        </button>
+        <button
+          type="button"
+          className={`glance-card ${brokenLinks.length > 0 ? "tone-bad" : "tone-ok"}`}
+          onClick={() => setOpenPanel("links")}
+        >
+          <span className="glance-value">{brokenLinks.length}</span>
+          <span className="glance-label">Broken links</span>
+          <span className="glance-hint">
+            {brokenLinks.length === 0
+              ? `${okLinks} working`
+              : `${okLinks} working · ${brokenLinks.length} broken`}
+          </span>
+        </button>
+        <button
+          type="button"
+          className={`glance-card ${apiFailed > 0 ? "tone-bad" : apiTotal > 0 ? "tone-ok" : "tone-neutral"}`}
+          onClick={() => setOpenPanel("apis")}
+        >
+          <span className="glance-value">{apiTotal}</span>
+          <span className="glance-label">API calls</span>
+          <span className="glance-hint">
+            {apiTotal === 0 ? "None seen" : `${apiPassed} ok · ${apiFailed} failed`}
+          </span>
+        </button>
+      </div>
 
-      {execution && (
-        <div className="execution-report">
-          <div className="execution-report-header">
-            <div>
-              <strong>Automated Test Execution Report</strong>
-              <p>
-                {execution.passed} passed · {execution.failed} failed · {execution.skipped} skipped
-                {execution.notRun > 0 ? ` · ${execution.notRun} not run` : ""}
-                &nbsp;|&nbsp; Pass rate: {execution.passRate}%
-              </p>
-              <small>Executed {new Date(execution.executedAt).toLocaleString()}</small>
-            </div>
-            <div className="automation-actions">
-              {canRerun && failedCount > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={running}
-                  onClick={() => void rerunFailed()}
-                >
-                  {running ? "Re-running..." : `Re-run Failed (${failedCount})`}
-                </button>
-              )}
-              {canRerun && skippedCount > 0 && (
+      <div className="result-panels">
+        <ResultPanel
+          id="problems"
+          title="Problems found"
+          summary={
+            issueTotal === 0
+              ? "Nothing serious turned up"
+              : `${issueTotal} item${issueTotal === 1 ? "" : "s"} to review`
+          }
+          badge={issueTotal === 0 ? "Clear" : `${issueTotal}`}
+          badgeTone={issueTotal === 0 ? "ok" : criticalCount > 0 ? "bad" : "warn"}
+          open={openPanel === "problems"}
+          onToggle={togglePanel}
+        >
+          <IssuesReport analysis={lastAnalysis} />
+        </ResultPanel>
+
+        <ResultPanel
+          id="tests"
+          title="Automated tests"
+          summary={
+            execution
+              ? `${execution.passed} passed, ${execution.failed} failed`
+              : "No tests were run"
+          }
+          badge={execution ? `${execution.passRate}%` : "—"}
+          badgeTone={
+            !execution ? "neutral" : execution.failed > 0 ? "bad" : "ok"
+          }
+          open={openPanel === "tests"}
+          onToggle={togglePanel}
+        >
+          {execution ? (
+            <>
+              <div className="scan-mini-stats">
+                <div className="scan-mini-stat pass">
+                  <strong>{execution.passed}</strong>
+                  <span>Passed</span>
+                </div>
+                <div className="scan-mini-stat fail">
+                  <strong>{execution.failed}</strong>
+                  <span>Failed</span>
+                </div>
+                <div className="scan-mini-stat">
+                  <strong>{execution.skipped}</strong>
+                  <span>Skipped</span>
+                </div>
+                <div className="scan-mini-stat">
+                  <strong>{execution.passRate}%</strong>
+                  <span>Pass rate</span>
+                </div>
+              </div>
+              <div className="result-actions">
+                {canRerun && failedCount > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={running}
+                    onClick={() => void rerunFailed()}
+                  >
+                    {running ? "Re-running…" : `Re-run failed (${failedCount})`}
+                  </button>
+                )}
+                {canRerun && skippedCount > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={running}
+                    onClick={() => void rerunSkipped()}
+                  >
+                    Re-run skipped ({skippedCount})
+                  </button>
+                )}
+                {canRerun && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={running}
+                    onClick={() => void rerunAll()}
+                  >
+                    Re-run all
+                  </button>
+                )}
+                <Link to="/reports" className="btn btn-secondary">
+                  Full report
+                </Link>
                 <button
                   type="button"
                   className="btn btn-secondary"
-                  disabled={running}
-                  onClick={() => void rerunSkipped()}
+                  onClick={() => {
+                    void exportTestCasesToExcel(
+                      autoCases,
+                      `${activeProject?.name ?? "scan"}-test-cases.xlsx`,
+                      lastAnalysis.url,
+                    ).catch((err) =>
+                      alert(err instanceof Error ? err.message : "Excel export failed."),
+                    );
+                  }}
                 >
-                  Re-run Skipped ({skippedCount})
+                  Export Excel
                 </button>
+                <Link to="/test-cases" className="btn btn-secondary">
+                  All test cases
+                </Link>
+              </div>
+              {autoCases.length > 0 && (
+                <div className="simple-test-list">
+                  <div className="section-head" style={{ marginTop: 8 }}>
+                    <h4 style={{ margin: 0, fontSize: 14 }}>
+                      {failedTests > 0 ? "Failed tests first" : "Test results"}
+                    </h4>
+                    <Link to="/test-cases">See full details →</Link>
+                  </div>
+                  <div className="table-wrap">
+                    <table className="data-table result-simple-table">
+                      <thead>
+                        <tr>
+                          <th>Result</th>
+                          <th>What was checked</th>
+                          <th>Area</th>
+                          {canRerun && <th />}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {[
+                          ...autoCases.filter((tc) => tc.status === "fail"),
+                          ...autoCases.filter((tc) => tc.status === "skipped"),
+                          ...autoCases.filter((tc) => tc.status === "pass"),
+                          ...autoCases.filter(
+                            (tc) =>
+                              tc.status !== "fail" &&
+                              tc.status !== "skipped" &&
+                              tc.status !== "pass",
+                          ),
+                        ]
+                          .slice(0, 12)
+                          .map((tc) => (
+                            <tr
+                              key={tc.id}
+                              className={tc.status === "fail" ? "row-broken" : undefined}
+                            >
+                              <td>
+                                <span
+                                  className={`result-pill tone-${
+                                    tc.status === "pass"
+                                      ? "ok"
+                                      : tc.status === "fail"
+                                        ? "bad"
+                                        : tc.status === "skipped"
+                                          ? "warn"
+                                          : "neutral"
+                                  }`}
+                                >
+                                  {tc.status === "pass"
+                                    ? "Pass"
+                                    : tc.status === "fail"
+                                      ? "Fail"
+                                      : tc.status === "skipped"
+                                        ? "Skipped"
+                                        : tc.status}
+                                </span>
+                              </td>
+                              <td>
+                                <strong className="simple-test-title">{tc.title}</strong>
+                                {tc.status === "fail" && tc.notes && (
+                                  <div className="link-reason-fail">{tc.notes}</div>
+                                )}
+                              </td>
+                              <td>{tc.module || tc.suite}</td>
+                              {canRerun && (
+                                <td>
+                                  {(tc.status === "fail" || tc.status === "skipped") && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      disabled={running}
+                                      onClick={() => void rerunOne(tc.id)}
+                                    >
+                                      Re-run
+                                    </button>
+                                  )}
+                                </td>
+                              )}
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {autoCases.length > 12 && (
+                    <p className="section-hint">
+                      Showing 12 of {autoCases.length}. Open Test Cases or Full report for everything.
+                    </p>
+                  )}
+                </div>
               )}
-              {canRerun && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={running}
-                  onClick={() => void rerunAll()}
-                >
-                  Re-run All
-                </button>
-              )}
-              <Link to="/reports" className="btn btn-primary">View Full Report</Link>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => {
-                  void exportTestCasesToExcel(
-                    autoCases,
-                    `${activeProject?.name ?? "scan"}-test-cases.xlsx`,
-                    lastAnalysis.url,
-                  ).catch((err) =>
-                    alert(err instanceof Error ? err.message : "Excel export failed."),
-                  );
-                }}
-              >
-                Export Test Cases
-              </button>
-            </div>
-          </div>
-          <div className="stats-grid">
-            <div className="stat-card pass">
-              <span className="stat-value">{execution.passed}</span>
-              <span className="stat-label">Passed</span>
-            </div>
-            <div className="stat-card fail">
-              <span className="stat-value">{execution.failed}</span>
-              <span className="stat-label">Failed</span>
-            </div>
-            <div className="stat-card">
-              <span className="stat-value">{execution.skipped}</span>
-              <span className="stat-label">Skipped</span>
-            </div>
-            <div className="stat-card">
-              <span className="stat-value">{execution.passRate}%</span>
-              <span className="stat-label">Pass Rate</span>
-            </div>
-          </div>
-          {autoCases.length > 0 && (
-            <TestCasesReportTable
-              cases={autoCases}
-              title="Automated Test Cases"
-              emptyMessage="No test cases from this scan."
-              onRerun={canRerun ? (id) => void rerunOne(id) : undefined}
-              rerunDisabled={running}
-            />
+            </>
+          ) : (
+            <p className="section-hint">No automated tests were generated for this scan.</p>
           )}
-        </div>
-      )}
+        </ResultPanel>
 
-      <div className="automation-banner">
-        <div>
-          <strong>{lastAnalysis.generatedTestCaseCount} test cases auto-created &amp; executed</strong>
-          <p>
-            Smoke: {suiteCounts.smoke} · Sanity: {suiteCounts.sanity} · Regression: {suiteCounts.regression}
-            &nbsp;|&nbsp;
-            Positive: {typeCounts.positive} · Negative: {typeCounts.negative} · UI/UX: {typeCounts["ui-ux"]}
-          </p>
-        </div>
-        <div className="automation-actions">
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => {
-              void exportTestCasesToExcel(
-                autoCases,
-                `${activeProject?.name ?? "scan"}-test-cases.xlsx`,
-                lastAnalysis.url,
-              ).catch((err) =>
-                alert(err instanceof Error ? err.message : "Excel export failed."),
-              );
-            }}
-          >
-            Export Excel
-          </button>
-        </div>
-      </div>
-
-      <div className="stats-grid">
-        <div className="stat-card">
-          <span className="stat-value">{lastAnalysis.pages.length}</span>
-          <span className="stat-label">Pages Scanned</span>
-        </div>
-        <div className="stat-card">
-          <span className="stat-value">{lastAnalysis.stats.totalComponents}</span>
-          <span className="stat-label">Components</span>
-        </div>
-        <div className="stat-card">
-          <span className="stat-value">{lastAnalysis.stats.buttons}</span>
-          <span className="stat-label">Buttons</span>
-        </div>
-        <div className="stat-card">
-          <span className="stat-value">{lastAnalysis.stats.inputs}</span>
-          <span className="stat-label">Inputs</span>
-        </div>
-        <div className="stat-card">
-          <span className="stat-value">{lastAnalysis.stats.forms}</span>
-          <span className="stat-label">Forms</span>
-        </div>
-        <div className="stat-card">
-          <span className="stat-value">{lastAnalysis.stats.images}</span>
-          <span className="stat-label">Images</span>
-        </div>
-        <div className="stat-card pass">
-          <span className="stat-value">{okLinks}</span>
-          <span className="stat-label">Links OK</span>
-        </div>
-        <div className="stat-card fail">
-          <span className="stat-value">{brokenLinks.length}</span>
-          <span className="stat-label">Broken Links</span>
-        </div>
-      </div>
-
-      {/* SEO & Accessibility */}
-      <div className="scan-sections">
-        <section className="scan-section">
-          <h3>SEO Report</h3>
-          <div className="check-list">
-            <div className={lastAnalysis.seo.hasTitle ? "check-pass" : "check-fail"}>
-              {lastAnalysis.seo.hasTitle ? "✓" : "✗"} Page title present
-            </div>
-            <div className={lastAnalysis.seo.hasDescription ? "check-pass" : "check-fail"}>
-              {lastAnalysis.seo.hasDescription ? "✓" : "✗"} Meta description present
-            </div>
-            <div className={lastAnalysis.seo.hasH1 ? "check-pass" : "check-fail"}>
-              {lastAnalysis.seo.hasH1 ? "✓" : "✗"} H1 heading present ({lastAnalysis.seo.h1Count})
-            </div>
-            <div className={lastAnalysis.seo.imageAltMissing === 0 ? "check-pass" : "check-fail"}>
-              {lastAnalysis.seo.imageAltMissing === 0 ? "✓" : "✗"}{" "}
-              Images missing alt: {lastAnalysis.seo.imageAltMissing}/{lastAnalysis.seo.totalImages}
-            </div>
+        <ResultPanel
+          id="links"
+          title="Links"
+          summary={
+            brokenLinks.length === 0
+              ? `${okLinks} links look fine`
+              : `${brokenLinks.length} broken · ${okLinks} working`
+          }
+          badge={brokenLinks.length === 0 ? "OK" : `${brokenLinks.length} broken`}
+          badgeTone={brokenLinks.length === 0 ? "ok" : "bad"}
+          open={openPanel === "links"}
+          onToggle={togglePanel}
+        >
+          <div className="section-head">
+            <p className="section-hint" style={{ margin: 0 }}>
+              {brokenLinks.length > 0
+                ? "Start with the broken ones below. Working links are listed after."
+                : "All checked links responded normally."}
+            </p>
+            <Link to="/links">Open link checker →</Link>
           </div>
-        </section>
+          <div className="table-wrap">
+            <table className="data-table result-simple-table">
+              <thead>
+                <tr>
+                  <th>Status</th>
+                  <th>Link text</th>
+                  <th>Where it goes</th>
+                  <th>Why</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...brokenLinks, ...lastAnalysis.links.filter((l) => !isBrokenLink(l))]
+                  .slice(0, 12)
+                  .map((link, i) => {
+                    const broken = isBrokenLink(link);
+                    return (
+                      <tr key={`${link.url}-${i}`} className={broken ? "row-broken" : undefined}>
+                        <td>
+                          <span
+                            className={
+                              broken
+                                ? "result-pill tone-bad"
+                                : link.status === "skipped" || link.status === "unverified"
+                                  ? "result-pill tone-warn"
+                                  : "result-pill tone-ok"
+                            }
+                          >
+                            {broken
+                              ? "Broken"
+                              : link.status === "skipped"
+                                ? "Skipped"
+                                : link.status === "unverified"
+                                  ? "Unverified"
+                                  : "OK"}
+                          </span>
+                        </td>
+                        <td>{link.text || "—"}</td>
+                        <td className="url-cell" title={link.url}>
+                          {formatDisplayUrl(link.url)}
+                        </td>
+                        <td className={broken ? "link-reason-fail" : "link-reason"}>
+                          {broken
+                            ? link.reason ?? explainBrokenLink(link)
+                            : link.reason ?? "Responded normally"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+              </tbody>
+            </table>
+          </div>
+        </ResultPanel>
 
-        {lastAnalysis.accessibility.length > 0 && (
-          <section className="scan-section">
-            <h3>Accessibility Issues ({lastAnalysis.accessibility.length})</h3>
-            <div className="table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr><th>Type</th><th>Link / Element</th><th>Issue</th></tr>
-                </thead>
-                <tbody>
-                  {lastAnalysis.accessibility.slice(0, 10).map((issue, i) => (
-                    <tr key={i}>
-                      <td>{issue.type}</td>
-                      <td>
-                        {issue.type === "Empty Link" ? (
-                          <AccessibilityHref href={issue.element} baseUrl={lastAnalysis.url} />
-                        ) : (
-                          <code>{issue.element}</code>
-                        )}
-                      </td>
-                      <td>{issue.message}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
-
-        {lastAnalysis.chatbotProbe?.detected && (
-          <section className="scan-section">
-            <h3>Chatbot Check</h3>
-            <div className={`chatbot-result chatbot-${lastAnalysis.chatbotProbe.status}`}>
-              <p>
-                <strong>{lastAnalysis.chatbotProbe.status === "pass" ? "Pass" : "Error"}</strong>
-                {" — "}
-                {lastAnalysis.chatbotProbe.detail}
+        <ResultPanel
+          id="apis"
+          title="API calls during scan"
+          summary={
+            apiTotal === 0
+              ? "No network APIs were observed"
+              : `${apiPassed} passed · ${apiFailed} failed`
+          }
+          badge={apiTotal === 0 ? "None" : apiFailed > 0 ? `${apiFailed} failed` : "OK"}
+          badgeTone={apiTotal === 0 ? "neutral" : apiFailed > 0 ? "bad" : "ok"}
+          open={openPanel === "apis"}
+          onToggle={togglePanel}
+        >
+          {(lastAnalysis.apiTests?.length ?? 0) > 0 ? (
+            <>
+              <p className="section-hint">
+                These are requests the site made while AppLens browsed it. Pass means a normal
+                success response (HTTP 200–399).
               </p>
+              <div className="table-wrap">
+                <table className="data-table result-simple-table">
+                  <thead>
+                    <tr>
+                      <th>Result</th>
+                      <th>What it does</th>
+                      <th>Got</th>
+                      <th>Time</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {lastAnalysis.apiTests!.slice(0, 12).map((api) => (
+                      <tr key={api.id} className={api.passed ? undefined : "row-broken"}>
+                        <td>
+                          <span className={`result-pill tone-${api.passed ? "ok" : "bad"}`}>
+                            {api.passed ? "Pass" : "Fail"}
+                          </span>
+                          <div className="api-row-meta">
+                            <span className={`api-method method-${api.method.toLowerCase()}`}>
+                              {api.method}
+                            </span>
+                            <span className="url-cell" title={api.url}>
+                              {api.name || formatDisplayUrl(api.url, 40)}
+                            </span>
+                          </div>
+                        </td>
+                        <td>{api.purpose || "Background API call"}</td>
+                        <td className={api.passed ? "status-pass" : "status-fail"}>
+                          {api.actualStatus ?? "—"}
+                        </td>
+                        <td>{api.responseTimeMs != null ? `${api.responseTimeMs} ms` : "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <Link to="/api-tests" className="inline-more-link">
+                Open API Testing →
+              </Link>
+            </>
+          ) : (
+            <p className="section-hint">
+              This page did not make XHR/fetch API calls during the scan. That can be normal for
+              simple pages.
+            </p>
+          )}
+        </ResultPanel>
+
+        <ResultPanel
+          id="health"
+          title="Page health"
+          summary={
+            seoFails === 0 && lastAnalysis.accessibility.length === 0
+              ? "SEO & accessibility basics look fine"
+              : `${seoFails} SEO check${seoFails === 1 ? "" : "s"} · ${lastAnalysis.accessibility.length} accessibility note${lastAnalysis.accessibility.length === 1 ? "" : "s"}`
+          }
+          badge={
+            seoFails === 0 && lastAnalysis.accessibility.length === 0 ? "OK" : "Review"
+          }
+          badgeTone={
+            seoFails === 0 && lastAnalysis.accessibility.length === 0 ? "ok" : "warn"
+          }
+          open={openPanel === "health"}
+          onToggle={togglePanel}
+        >
+          <div className="health-grid">
+            <div>
+              <h4>Search / SEO basics</h4>
               <div className="check-list">
-                <div className="check-pass">Test message: {lastAnalysis.chatbotProbe.testMessage}</div>
-                {lastAnalysis.chatbotProbe.botResponse && (
-                  <div className={lastAnalysis.chatbotProbe.related ? "check-pass" : "check-fail"}>
-                    {lastAnalysis.chatbotProbe.related ? "✓" : "✗"} Bot response:{" "}
-                    {lastAnalysis.chatbotProbe.botResponse}
-                  </div>
-                )}
-                {lastAnalysis.chatbotProbe.relevanceScore != null && (
-                  <div className={lastAnalysis.chatbotProbe.related ? "check-pass" : "check-fail"}>
-                    Relevance score: {lastAnalysis.chatbotProbe.relevanceScore}%
-                  </div>
-                )}
+                <div className={lastAnalysis.seo.hasTitle ? "check-pass" : "check-fail"}>
+                  {lastAnalysis.seo.hasTitle ? "✓" : "✗"} Page has a title
+                </div>
+                <div className={lastAnalysis.seo.hasDescription ? "check-pass" : "check-fail"}>
+                  {lastAnalysis.seo.hasDescription ? "✓" : "✗"} Page has a description
+                </div>
+                <div className={lastAnalysis.seo.hasH1 ? "check-pass" : "check-fail"}>
+                  {lastAnalysis.seo.hasH1 ? "✓" : "✗"} Main heading (H1) present
+                </div>
+                <div className={lastAnalysis.seo.imageAltMissing === 0 ? "check-pass" : "check-fail"}>
+                  {lastAnalysis.seo.imageAltMissing === 0 ? "✓" : "✗"}{" "}
+                  Images with alt text:{" "}
+                  {lastAnalysis.seo.totalImages - lastAnalysis.seo.imageAltMissing}/
+                  {lastAnalysis.seo.totalImages}
+                </div>
               </div>
             </div>
-          </section>
-        )}
+            <div>
+              <h4>Accessibility</h4>
+              {lastAnalysis.accessibility.length === 0 ? (
+                <p className="section-hint">No accessibility issues flagged on this pass.</p>
+              ) : (
+                <div className="table-wrap">
+                  <table className="data-table result-simple-table">
+                    <thead>
+                      <tr>
+                        <th>Type</th>
+                        <th>What needs fixing</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {lastAnalysis.accessibility.slice(0, 8).map((issue, i) => (
+                        <tr key={i}>
+                          <td>{issue.type}</td>
+                          <td>
+                            {issue.type === "Empty Link" ? (
+                              <AccessibilityHref href={issue.element} baseUrl={lastAnalysis.url} />
+                            ) : (
+                              issue.message
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+          {lastAnalysis.chatbotProbe?.detected && (
+            <div
+              className={`chatbot-result chatbot-${lastAnalysis.chatbotProbe.status}`}
+              style={{ marginTop: 16 }}
+            >
+              <strong>
+                Chatbot: {lastAnalysis.chatbotProbe.status === "pass" ? "Responded OK" : "Needs review"}
+              </strong>
+              <p>{lastAnalysis.chatbotProbe.detail}</p>
+            </div>
+          )}
+        </ResultPanel>
 
-        {(lastAnalysis.buttonClicks?.length ?? 0) > 0 && (
-          <section className="scan-section">
-            <h3>Button Exploration ({lastAnalysis.buttonClicks!.length})</h3>
-            <p className="hint">
-              Each visited page was automated: scroll → click all buttons → record where they led → next page.
-            </p>
+        <ResultPanel
+          id="more"
+          title="More details"
+          summary={`${lastAnalysis.stats.totalComponents} components · ${lastAnalysis.pages.length} pages · ${lastAnalysis.buttonClicks?.length ?? 0} button clicks`}
+          badge="Optional"
+          badgeTone="neutral"
+          open={openPanel === "more"}
+          onToggle={togglePanel}
+        >
+          <div className="scan-mini-stats">
+            <div className="scan-mini-stat">
+              <strong>{lastAnalysis.pages.length}</strong>
+              <span>Pages</span>
+            </div>
+            <div className="scan-mini-stat">
+              <strong>{lastAnalysis.stats.totalComponents}</strong>
+              <span>Components</span>
+            </div>
+            <div className="scan-mini-stat">
+              <strong>{lastAnalysis.stats.buttons}</strong>
+              <span>Buttons</span>
+            </div>
+            <div className="scan-mini-stat">
+              <strong>{lastAnalysis.stats.forms}</strong>
+              <span>Forms</span>
+            </div>
+          </div>
+
+          {lastAnalysis.pages.length > 1 && (
+            <div className="more-block">
+              <h4>Pages visited</h4>
+              <div className="table-wrap">
+                <table className="data-table result-simple-table">
+                  <thead>
+                    <tr>
+                      <th>Page</th>
+                      <th>Title</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {lastAnalysis.pages.slice(0, 10).map((page) => (
+                      <tr key={page.url}>
+                        <td className="url-cell" title={page.url}>
+                          {formatDisplayUrl(page.url)}
+                        </td>
+                        <td>{page.title || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {(lastAnalysis.buttonClicks?.length ?? 0) > 0 && (
+            <div className="more-block">
+              <h4>Buttons clicked ({lastAnalysis.buttonClicks!.length})</h4>
+              <div className="table-wrap">
+                <table className="data-table result-simple-table">
+                  <thead>
+                    <tr>
+                      <th>Button</th>
+                      <th>Result</th>
+                      <th>Went to</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {lastAnalysis.buttonClicks!.slice(0, 10).map((click, i) => (
+                      <tr key={`${click.selector}-${i}`}>
+                        <td>{click.label}</td>
+                        <td>
+                          <span
+                            className={
+                              click.status === "pass"
+                                ? "result-pill tone-ok"
+                                : click.status === "fail"
+                                  ? "result-pill tone-bad"
+                                  : "result-pill tone-neutral"
+                            }
+                          >
+                            {click.outcome}
+                          </span>
+                        </td>
+                        <td className="url-cell" title={click.destinationUrl ?? undefined}>
+                          {formatDisplayUrl(click.destinationUrl)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          <div className="more-block">
+            <div className="section-head">
+              <h4>UI components (sample)</h4>
+              <Link to="/inspector">Open UI Inspector →</Link>
+            </div>
             <div className="table-wrap">
-              <table className="data-table">
+              <table className="data-table result-simple-table">
                 <thead>
                   <tr>
-                    <th>Page</th>
-                    <th>Button</th>
-                    <th>Outcome</th>
-                    <th>Destination</th>
-                    <th>Detail</th>
+                    <th>Element</th>
+                    <th>Text</th>
+                    <th>Size</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {lastAnalysis.buttonClicks!.map((click, i) => (
-                    <tr key={`${click.selector}-${click.pageUrl}-${i}`}>
-                      <td className="url-cell">{click.pageUrl}</td>
-                      <td>{click.label}</td>
+                  {lastAnalysis.elements.slice(0, 8).map((el, i) => (
+                    <tr key={`${el.selector}-${i}`}>
                       <td>
-                        <span className={click.status === "pass" ? "status-pass" : click.status === "fail" ? "status-fail" : ""}>
-                          {click.outcome}
-                        </span>
+                        <code>{el.tag}</code>
                       </td>
-                      <td className="url-cell">{click.destinationUrl ?? "—"}</td>
-                      <td>{click.detail}</td>
+                      <td>{el.text || "—"}</td>
+                      <td>{el.width && el.height ? `${el.width}×${el.height}` : "—"}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-          </section>
-        )}
-
-        {lastAnalysis.pages.length > 1 && (
-          <section className="scan-section">
-            <h3>Crawled Pages ({lastAnalysis.pages.length})</h3>
-            <div className="table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr><th>Page</th><th>Title</th><th>Components</th><th>Links</th></tr>
-                </thead>
-                <tbody>
-                  {lastAnalysis.pages.map((page) => (
-                    <tr key={page.url}>
-                      <td className="url-cell">{page.url}</td>
-                      <td>{page.title}</td>
-                      <td>{page.stats.totalComponents}</td>
-                      <td>{page.stats.links}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
-
-        <section className="scan-section">
-          <div className="section-head">
-            <h3>UI Components ({lastAnalysis.elements.length})</h3>
-            <Link to="/inspector">View all →</Link>
           </div>
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr><th>Selector</th><th>Tag</th><th>Text</th><th>Size</th></tr>
-              </thead>
-              <tbody>
-                {lastAnalysis.elements.slice(0, 10).map((el, i) => (
-                  <tr key={`${el.selector}-${i}`}>
-                    <td><code>{el.selector}</code></td>
-                    <td>{el.tag}</td>
-                    <td>{el.text}</td>
-                    <td>{el.width && el.height ? `${el.width}×${el.height}` : "—"}</td>
-                  </tr>
+
+          {lastAnalysis.colors.length > 0 && (
+            <div className="more-block">
+              <div className="section-head">
+                <h4>Colors used</h4>
+                <Link to="/inspector">View all →</Link>
+              </div>
+              <div className="color-chips">
+                {lastAnalysis.colors.slice(0, 10).map((c) => (
+                  <div className="color-chip" key={c.color}>
+                    <span className="color-swatch large" style={{ background: c.color }} />
+                    <code>{rgbToHex(c.color)}</code>
+                    <small>{c.count} uses</small>
+                  </div>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        {lastAnalysis.colors.length > 0 && (
-          <section className="scan-section">
-            <div className="section-head">
-              <h3>Color Scheme ({lastAnalysis.colors.length})</h3>
-              <Link to="/inspector">View all →</Link>
+              </div>
             </div>
-            <div className="color-chips">
-              {lastAnalysis.colors.slice(0, 12).map((c) => (
-                <div className="color-chip" key={c.color}>
-                  <span className="color-swatch large" style={{ background: c.color }} />
-                  <code>{rgbToHex(c.color)}</code>
-                  <small>{c.count} uses</small>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
-        <section className="scan-section">
-          <div className="section-head">
-            <h3>Links ({lastAnalysis.links.length})</h3>
-            <Link to="/links">View all →</Link>
-          </div>
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr><th>Text</th><th>URL</th><th>Status</th><th>Time</th><th>Reason</th></tr>
-              </thead>
-              <tbody>
-                {lastAnalysis.links.slice(0, 10).map((link, i) => {
-                  const broken = isBrokenLink(link);
-                  return (
-                  <tr key={i} className={broken ? "row-broken" : undefined}>
-                    <td>{link.text}</td>
-                    <td className="url-cell">{link.url}</td>
-                    <td
-                      className={
-                        broken
-                          ? "status-fail"
-                          : link.status === "skipped" || link.status === "unverified"
-                            ? "status-warn"
-                            : "status-pass"
-                      }
-                    >
-                      {link.status === "pending"
-                        ? "—"
-                        : link.status === "skipped"
-                          ? "Skipped"
-                          : link.status === "unverified"
-                            ? "Unverified"
-                            : link.status}
-                    </td>
-                    <td>{link.responseTime != null ? `${link.responseTime}ms` : "—"}</td>
-                    <td className={broken ? "link-reason-fail" : "link-reason"}>
-                      {link.status === "skipped"
-                        ? (link.reason ?? "Non-HTTP link")
-                        : link.status === "unverified"
-                          ? (link.reason ?? "Could not verify automatically")
-                          : broken
-                            ? (link.reason ?? explainBrokenLink(link))
-                            : "—"}
-                    </td>
-                  </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <section className="scan-section">
-          <div className="section-head">
-            <h3>Auto-Generated Test Cases ({autoCases.length})</h3>
-            <Link to="/test-cases">View all →</Link>
-          </div>
-          <TestCasesFlowTable cases={autoCases.slice(0, 15)} emptyMessage="No test cases yet." />
-        </section>
+          )}
+        </ResultPanel>
       </div>
     </div>
   );

@@ -83,7 +83,7 @@ export async function runAutoAnalysis(
         : `Capturing ${url}...`,
   );
 
-  const loadedPages = await loadPagesForScan(url, scanScope, siteAuth, {
+  const loaded = await loadPagesForScan(url, scanScope, siteAuth, {
     liveScan: options?.liveScan,
     customScanUrls: options?.customScanUrls,
     scanOnlyCustomUrls: options?.scanOnlyCustomUrls,
@@ -93,12 +93,26 @@ export async function runAutoAnalysis(
     onScanJobUpdate: options?.onScanJobUpdate,
     onProgress: (message) => onProgress?.("crawl", 15, message),
   });
+  const loadedPages = loaded.pages;
+  let apiTests = loaded.apiCalls ?? [];
+  const cookieHeader = loaded.cookieHeader || "";
 
   throwIfCancelled(options?.signal);
 
   if (loadedPages.length === 0) {
     throw new Error(
       `Could not load "${url}". Paste a full URL like https://example.com, use /demo for local testing, or run npm run start for the Electron app.`,
+    );
+  }
+
+  if (apiTests.length === 0) {
+    onProgress?.("crawl", 35, "No APIs seen yet — probing the page for API calls...");
+  } else {
+    const failedApis = apiTests.filter((a) => !a.passed).length;
+    onProgress?.(
+      "crawl",
+      35,
+      `API check — ${apiTests.length} request(s) observed (${apiTests.length - failedApis} passed, ${failedApis} failed)...`,
     );
   }
 
@@ -154,8 +168,6 @@ export async function runAutoAnalysis(
 
   throwIfCancelled(options?.signal);
 
-  onProgress?.("links", 65, "Checking all links...");
-
   const seenLinks = new Set<string>();
   const linkList: { url: string; text: string }[] = [];
   for (const page of loadedPages) {
@@ -169,11 +181,24 @@ export async function runAutoAnalysis(
     }
   }
 
+  const linksToCheck = Math.min(60, linkList.length);
+  onProgress?.(
+    "links",
+    65,
+    `Checking ${linksToCheck} link(s) — Chrome is closed; running fast HTTP checks...`,
+  );
+
   const links = isSiteAuthEnabled(siteAuth, url)
-    ? await checkAllLinksAuthenticated(linkList, siteAuth!, (done, total) => {
-        const pct = 65 + Math.round((done / Math.max(total, 1)) * 25);
-        onProgress?.("links", pct, `Checking authenticated links ${done}/${total}...`);
-      }, url)
+    ? await checkAllLinksAuthenticated(
+        linkList,
+        siteAuth!,
+        (done, total) => {
+          const pct = 65 + Math.round((done / Math.max(total, 1)) * 25);
+          onProgress?.("links", pct, `Checking links ${done}/${total}...`);
+        },
+        url,
+        cookieHeader,
+      )
     : await checkAllLinks(linkList, (done, total) => {
         const pct = 65 + Math.round((done / Math.max(total, 1)) * 25);
         onProgress?.("links", pct, `Checking links ${done}/${total}...`);
@@ -220,6 +245,26 @@ export async function runAutoAnalysis(
     );
   }
 
+  if (apiTests.length > 0) {
+    const failed = apiTests.filter((a) => !a.passed).length;
+    warnings.unshift(
+      `API testing — ${apiTests.length} API request(s) checked during automation (${apiTests.length - failed} passed, ${failed} failed).`,
+    );
+  } else {
+    warnings.unshift(
+      "API testing — no XHR/fetch API calls were observed on this site during the scan.",
+    );
+  }
+
+  const apiTestSummary = {
+    total: apiTests.length,
+    passed: apiTests.filter((a) => a.passed).length,
+    failed: apiTests.filter((a) => !a.passed).length,
+    passRate: apiTests.length
+      ? Math.round((apiTests.filter((a) => a.passed).length / apiTests.length) * 100)
+      : 0,
+  };
+
   const baseAnalysis: PageAnalysis = {
     url,
     title,
@@ -241,6 +286,8 @@ export async function runAutoAnalysis(
     scanScope,
     buttonClicks: allButtonClicks.length > 0 ? allButtonClicks : undefined,
     chatbotProbe: chatbotProbe?.detected ? chatbotProbe : undefined,
+    apiTests: apiTests.length > 0 ? apiTests : undefined,
+    apiTestSummary: apiTests.length > 0 ? apiTestSummary : undefined,
   };
 
   const issues = detectIssues(baseAnalysis);

@@ -19,7 +19,7 @@ function hasCreatedAt(tc: FlowCase): tc is TestCase {
 interface TestCasesFlowTableProps {
   cases: FlowCase[];
   emptyMessage?: string;
-  onStatusChange?: (id: string, status: TestStatus) => void;
+  onStatusChange?:(id: string, status: TestStatus) => void;
   onEdit?: (tc: TestCase) => void;
   onDelete?: (id: string) => void;
   onRerun?: (id: string) => void;

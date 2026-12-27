@@ -237,6 +237,21 @@ export function detectIssues(analysis: PageAnalysis): ScanIssue[] {
     );
   }
 
+  // ── API tests (from Scan Now network capture) ──────────
+  const failedApis = (analysis.apiTests ?? []).filter((a) => !a.passed);
+  if (failedApis.length > 0) {
+    add(
+      "api-tests",
+      "high",
+      "/api-tests",
+      `${failedApis.length} API request(s) failed during scan`,
+      failedApis
+        .slice(0, 5)
+        .map((a) => `${a.method} ${a.url} → ${a.actualStatus ?? "error"}`)
+        .join("; "),
+    );
+  }
+
   for (const entry of consoleWarns.slice(0, 5)) {
     add(
       "console",
@@ -318,6 +333,7 @@ export function countIssuesByCategory(
     seo: 0,
     forms: 0,
     performance: 0,
+    "api-tests": 0,
     general: 0,
   };
   for (const issue of issues) {

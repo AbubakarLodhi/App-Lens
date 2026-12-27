@@ -13,12 +13,15 @@
     "start": "concurrently \"npm run dev\" \"npm run electron\"",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
+    "setup:android": "bash scripts/setup-android.sh",
     "worker": "node server/worker.js",
     "db:import": "node server/storage/importFiles.js"
   },
   "dependencies": {
     "@react-oauth/google": "^0.12.2",
     "@vitejs/plugin-react": "latest",
+    "adm-zip": "^0.6.0",
+    "app-info-parser": "^1.1.6",
     "bcryptjs": "^3.0.3",
     "bullmq": "^6.9.1",
     "concurrently": "latest",
@@ -28,6 +31,7 @@
     "html2canvas": "^1.4.1",
     "ioredis": "^6.2.0",
     "jsonwebtoken": "^9.0.3",
+    "multer": "^2.2.0",
     "pg": "^8.23.1",
     "playwright-core": "^1.66.1",
     "puppeteer-core": "^25.1.0",
@@ -41,6 +45,7 @@
     "xlsx": "latest"
   },
   "devDependencies": {
+    "@types/multer": "^2.2.0",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "electron": "latest",

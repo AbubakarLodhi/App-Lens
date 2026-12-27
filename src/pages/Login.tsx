@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import SocialAuth from "../components/SocialAuth";
+import AppLogo from "../components/AppLogo";
+import ThemeToggle from "../components/ThemeToggle";
 import { useAuth } from "../context/AuthContext";
 import "./Auth.css";
 
@@ -30,9 +32,12 @@ export default function Login() {
 
   return (
     <div className="auth-page">
+      <div className="auth-theme-corner">
+        <ThemeToggle />
+      </div>
       <div className="auth-card">
         <div className="auth-brand">
-          <span className="auth-logo">AL</span>
+          <AppLogo size={56} className="auth-logo-mark" />
           <h1>Welcome back</h1>
           <p>Sign in to AppLens QA Testing Tool</p>
         </div>

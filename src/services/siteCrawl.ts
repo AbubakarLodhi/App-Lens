@@ -30,6 +30,9 @@ export interface SiteCrawlResult {
   consoleEntries: ConsoleLogEntry[];
   liveScan?: boolean;
   chatbotProbe?: ChatbotProbeResult | null;
+  apiCalls?: import("../types").DiscoveredApiResult[];
+  /** Session cookies from the crawl browser — reuse for fast link checks (no second login). */
+  cookieHeader?: string;
 }
 
 interface CrawlStartResponse {

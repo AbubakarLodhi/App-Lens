@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { closeBrowserSafely } from "./puppeteerUtils.js";
 
 const jobs = new Map();
 const JOB_TTL_MS = 15 * 60 * 1000;
@@ -58,8 +59,9 @@ export function cancelScanJob(jobId) {
   appendScanJobStep(jobId, "Scan cancelled — closing browser.");
 
   if (job.browser) {
-    job.browser.close().catch(() => {});
+    const browser = job.browser;
     job.browser = null;
+    void closeBrowserSafely(browser, { timeoutMs: 5000 }).catch(() => {});
   }
 
   return true;

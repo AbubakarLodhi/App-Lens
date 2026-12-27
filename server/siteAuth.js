@@ -1,9 +1,10 @@
 import { detectAccessGate, isTurnstileSatisfied, waitForAccessGate } from "./accessGate.js";
 import {
+  closeBrowserSafely,
   connectToChrome,
-  launchBrowser,
   launchDetachedChrome,
   newPreparedPage,
+  tagChromeProcess,
 } from "./puppeteerUtils.js";
 import {
   consumeManualLoginContinue,
@@ -123,9 +124,35 @@ async function isVisibleHandle(page, handle) {
   }, handle);
 }
 
+/** Reject emails/passwords accidentally saved as CSS selectors. */
+function isUsableCssSelector(selector) {
+  const value = typeof selector === "string" ? selector.trim() : "";
+  if (!value) return false;
+  // Emails / raw values are not selectors
+  if (value.includes("@") && !/\[.*=.*@/.test(value)) return false;
+  if (/\s{2,}/.test(value)) return false;
+  if (value.length > 200) return false;
+  // Must look like a CSS selector fragment
+  if (!/^[a-zA-Z0-9#.[\]:*='"_()\s\\-]+$/.test(value)) return false;
+  return true;
+}
+
+function sanitizeSelectorList(customSelector, defaults) {
+  const custom = typeof customSelector === "string" ? customSelector.trim() : "";
+  if (custom && isUsableCssSelector(custom)) return [custom];
+  return defaults;
+}
+
 async function queryFirstVisible(page, selectors) {
   for (const selector of selectors) {
-    const handles = await page.$$(selector);
+    if (!isUsableCssSelector(selector)) continue;
+    let handles = [];
+    try {
+      handles = await page.$$(selector);
+    } catch {
+      // Invalid selector — skip
+      continue;
+    }
     for (const handle of handles) {
       if (await isVisibleHandle(page, handle)) {
         return { handle, selector };
@@ -348,6 +375,21 @@ async function verifyLoginSucceeded(page, loginUrl, passwordSelectors, apiResult
 
   const stillOnLogin = await queryFirstVisible(page, passwordSelectors);
   if (stillOnLogin) {
+    const unlocked = await isLoginSubmitUnlocked(page).catch(() => null);
+    if (unlocked === false) {
+      throw new Error(
+        "Login failed — Cloudflare Turnstile did not complete (Sign in stayed disabled). Wait for Success in the Chrome window, or enable Force manual sign-in.",
+      );
+    }
+    const turnstilePending = await pageHasTurnstileWidget(page);
+    const turnstileOk = turnstilePending
+      ? await isTurnstileReadyForSubmit(page).catch(() => false)
+      : true;
+    if (turnstilePending && !turnstileOk) {
+      throw new Error(
+        "Login failed — Cloudflare Turnstile was not completed. Wait for Success in Chrome (cf_clearance does not unlock Sign in on this site).",
+      );
+    }
     throw new Error(
       "Login failed — the site still shows the login form. Double-check email, password, and account type (User/Expert/Publisher) in Project settings.",
     );
@@ -357,6 +399,14 @@ async function verifyLoginSucceeded(page, loginUrl, passwordSelectors, apiResult
 }
 
 async function submitLoginForm(page, submitMatch, passwordMatch, loginUrl, passwordSelectors, onStep) {
+  // Never click a disabled Sign in (AiyuBot keeps it disabled until Turnstile Success).
+  const unlocked = await isLoginSubmitUnlocked(page).catch(() => null);
+  if (unlocked === false) {
+    throw new Error(
+      "Cannot submit yet — Sign in is still disabled. Wait for Cloudflare Turnstile to show Success in Chrome, then run the scan again.",
+    );
+  }
+
   const loginResponsePromise = page
     .waitForResponse(isAuthLoginResponse, { timeout: 15000 })
     .catch(() => null);
@@ -367,6 +417,14 @@ async function submitLoginForm(page, submitMatch, passwordMatch, loginUrl, passw
 
   onStep?.("Submitting login form...");
   if (submitMatch) {
+    const disabled = await submitMatch.handle
+      .evaluate((el) => !!(el.disabled || el.getAttribute("aria-disabled") === "true"))
+      .catch(() => false);
+    if (disabled) {
+      throw new Error(
+        "Sign in button is disabled — Cloudflare Turnstile has not passed yet. Wait for Success in Chrome, then try again.",
+      );
+    }
     await submitMatch.handle.click();
   } else {
     await passwordMatch.handle.press("Enter");
@@ -458,17 +516,21 @@ async function applyCloudflareCookie(page, loginUrl, cfClearance) {
   const value = typeof cfClearance === "string" ? cfClearance.trim() : "";
   if (!value) return false;
 
+  let origin;
   let hostname;
   try {
-    hostname = new URL(loginUrl).hostname;
+    const parsed = new URL(loginUrl);
+    origin = parsed.origin;
+    hostname = parsed.hostname;
   } catch {
     return false;
   }
 
+  // Cookie must be bound to the site origin before navigation for Chromium to send it.
   const cookie = {
     name: "cf_clearance",
     value,
-    domain: hostname,
+    url: origin,
     path: "/",
     secure: true,
     httpOnly: true,
@@ -480,12 +542,225 @@ async function applyCloudflareCookie(page, loginUrl, cfClearance) {
   const parts = hostname.split(".");
   if (parts.length > 2) {
     await page.setCookie({
-      ...cookie,
+      name: "cf_clearance",
+      value,
       domain: `.${parts.slice(-2).join(".")}`,
+      path: "/",
+      secure: true,
+      httpOnly: true,
+      sameSite: "None",
     }).catch(() => {});
   }
 
   return true;
+}
+
+/**
+ * When cf_clearance is saved, Turnstile often passes on its own — wait briefly,
+ * then continue even if the checkbox never shows Success (previous auto behavior).
+ */
+async function isLoginSubmitUnlocked(page) {
+  return page.evaluate(() => {
+    const buttons = Array.from(document.querySelectorAll("button, input[type='submit']"));
+    const signInButtons = buttons.filter((btn) => {
+      const text = ((btn.textContent ?? "") + " " + (btn.getAttribute("value") ?? "")).trim();
+      return /sign\s*in|log\s*in|^login$/i.test(text);
+    });
+
+    // AiyuBot keeps Sign in disabled until Turnstile Success — that is the reliable signal.
+    if (signInButtons.length > 0) {
+      return signInButtons.some(
+        (btn) => !btn.disabled && btn.getAttribute("aria-disabled") !== "true",
+      );
+    }
+
+    return null;
+  });
+}
+
+/**
+ * Turnstile token OR unlocked Sign in button. cf_clearance alone is not enough on
+ * embedded Turnstile login pages (AiyuBot) — Sign in stays disabled until Success.
+ */
+async function isTurnstileReadyForSubmit(page) {
+  if (await isTurnstileSatisfied(page).catch(() => false)) return true;
+  const unlocked = await isLoginSubmitUnlocked(page).catch(() => null);
+  if (unlocked === true) return true;
+  if (unlocked === false) return false;
+  // No Sign in button found — fall back to token-only (already false above).
+  return false;
+}
+
+async function waitForTurnstileBeforeSubmit(page, { onStep, shouldCancel }) {
+  const turnstileOnPage = await pageHasTurnstileWidget(page);
+  if (!turnstileOnPage) return;
+
+  if (await isTurnstileReadyForSubmit(page)) {
+    onStep?.("Turnstile ready — continuing login...");
+    return;
+  }
+
+  onStep?.(
+    "Waiting for Cloudflare Turnstile Success (often automatic in normal Chrome). Do not click repeatedly.",
+  );
+
+  // Do not bringToFront / click the widget — that breaks Cloudflare auto-pass.
+
+  const deadline = Date.now() + 120000;
+  while (Date.now() < deadline) {
+    if (shouldCancel?.()) throw new Error("Scan cancelled by user.");
+    if (await isTurnstileReadyForSubmit(page)) {
+      onStep?.("Turnstile Success — Sign in is enabled.");
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+
+  onStep?.(
+    "Turnstile still pending. Click “Verify you are human” once in Chrome if needed — AppLens continues when Sign in unlocks.",
+  );
+
+  const manualDeadline = Date.now() + 300000;
+  while (Date.now() < manualDeadline) {
+    if (shouldCancel?.()) throw new Error("Scan cancelled by user.");
+    if (await isTurnstileReadyForSubmit(page)) {
+      onStep?.("Turnstile Success — continuing login...");
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
+
+  throw new Error(
+    "Login blocked: Cloudflare Turnstile did not show Success. Refresh Chrome (Cmd+R), wait for Success, or enable Force manual sign-in in Project settings.",
+  );
+}
+
+async function pickLoginTab(browser, loginPageUrl) {
+  const pages = await browser.pages();
+  for (const candidate of pages) {
+    const url = candidate.url();
+    if (!url || url.startsWith("chrome://") || url === "about:blank") continue;
+    try {
+      const pageHost = new URL(url).hostname;
+      const loginHost = new URL(loginPageUrl).hostname;
+      if (
+        pageHost === loginHost ||
+        pageHost.endsWith(`.${loginHost}`) ||
+        loginHost.endsWith(`.${pageHost}`)
+      ) {
+        return candidate;
+      }
+    } catch {
+      // keep looking
+    }
+  }
+  return (
+    pages.find((p) => {
+      const url = p.url();
+      return url && !url.startsWith("chrome://") && url !== "about:blank";
+    }) ?? pages[0]
+  );
+}
+
+/**
+ * Cloudflare-safe auto login: real Chrome without Puppeteer attached so Turnstile
+ * can auto-pass (same as before), then reconnect and fill saved credentials.
+ */
+async function authenticateWithDetachedAutoLogin(auth, options = {}) {
+  const { onStep, shouldCancel, jobId = null } = options;
+  const log = (message) => onStep?.(message);
+  const config = normalizeAuth(auth, auth?.targetUrl || "");
+  const loginPageUrl = resolveAuthLoginPageUrl(config);
+
+  log(`Opening Cloudflare-safe Chrome for login: ${loginPageUrl}`);
+
+  const { port, child } = await launchDetachedChrome("about:blank");
+  let browser = await connectToChrome(port);
+  tagChromeProcess(browser, { port, child });
+
+  try {
+    let page = await newPreparedPage(browser, { skipPatches: true });
+
+    if (config.cfClearance) {
+      const applied = await applyCloudflareCookie(page, loginPageUrl, config.cfClearance);
+      if (applied) {
+        log("Applied Cloudflare cookie (cf_clearance) from project settings.");
+      } else {
+        log("Could not apply Cloudflare cookie — check the value in Project settings.");
+      }
+    }
+
+    await page.goto(loginPageUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
+
+    // Disconnect so Turnstile sees a normal browser — this is what made Success work before.
+    log("Letting Cloudflare Turnstile run in normal Chrome (automation detached)...");
+    await browser.disconnect().catch(() => {});
+    browser = null;
+    page = null;
+
+    const quietWaitMs = 12000;
+    const quietStart = Date.now();
+    while (Date.now() - quietStart < quietWaitMs) {
+      if (shouldCancel?.()) throw new Error("Scan cancelled by user.");
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+
+    browser = await connectToChrome(port);
+    tagChromeProcess(browser, { port, child });
+    page = await pickLoginTab(browser, loginPageUrl);
+    if (!page) {
+      throw new Error("Chrome login tab not found after Turnstile wait.");
+    }
+
+    const passwordVisible = !!(await queryFirstVisible(page, DEFAULT_PASSWORD_SELECTORS));
+    const turnstileOnPage = await pageHasTurnstileWidget(page);
+    const gate = await detectAccessGate(page).catch(() => ({ blocked: false }));
+
+    if (gate.blocked && !passwordVisible) {
+      log("Cloudflare challenge still blocking — switching to manual sign-in.");
+      await browser.disconnect().catch(() => {});
+      return { ...(await openBrowserForAuth(auth, options)), mode: "manual" };
+    }
+
+    if (turnstileOnPage) {
+      log("Login form ready — confirming Turnstile Success, then filling saved credentials.");
+    } else if (config.cfClearance) {
+      log("Cloudflare cookie applied — signing in with saved credentials...");
+    } else {
+      log("Signing in automatically with saved credentials...");
+    }
+
+    const result = await performLogin(
+      page,
+      {
+        ...auth,
+        loginUrl: loginPageUrl,
+        targetUrl: config.targetUrl,
+      },
+      {
+        navigateToTarget: true,
+        liveScan: true,
+        shouldCancel,
+        jobId,
+        forceAuto: true,
+        skipInitialGoto: true,
+        waitTurnstileBeforeFill: true,
+      },
+    );
+
+    return {
+      browser,
+      page,
+      finalUrl: result.finalUrl,
+      title: result.title,
+      mode: "auto",
+    };
+  } catch (err) {
+    if (browser) {
+      await closeBrowserSafely(browser, { timeoutMs: 5000 }).catch(() => {});
+    }
+    throw err;
+  }
 }
 
 async function isManualLoginComplete(page, loginUrl, targetUrl) {
@@ -633,7 +908,11 @@ function resolveAuthLoginPageUrl(config) {
 
 async function pageHasTurnstileWidget(page) {
   return page.evaluate(() =>
-    !!document.querySelector('.cf-turnstile, #cf-turnstile, iframe[src*="turnstile"]'),
+    !!(
+      document.querySelector(
+        '.cf-turnstile, #cf-turnstile, iframe[src*="turnstile"], iframe[src*="challenges.cloudflare"], iframe[title*="Cloudflare" i]',
+      ) || document.querySelector('input[name="cf-turnstile-response"]')
+    ),
   );
 }
 
@@ -675,11 +954,13 @@ async function waitForManualSessionDetached(options = {}) {
 
 /**
  * Smart login for scans:
- * - No Cloudflare → auto-fill username/password and submit
- * - Cloudflare / Turnstile / manualLogin → open normal Chrome for manual sign-in
+ * - Uses Cloudflare-safe detached Chrome so Turnstile can auto-pass
+ * - Apply cf_clearance cookie when saved
+ * - Auto-fill username/password after Turnstile Success
+ * - manualLogin / missing credentials → manual sign-in
  */
 export async function authenticateForScan(auth, options = {}) {
-  const { onStep, shouldCancel, jobId = null, liveScan = false } = options;
+  const { onStep } = options;
   const log = (message) => onStep?.(message);
 
   const config = normalizeAuth(auth, auth?.targetUrl || "");
@@ -699,59 +980,7 @@ export async function authenticateForScan(auth, options = {}) {
     return { ...session, mode: "manual" };
   }
 
-  const loginPageUrl = resolveAuthLoginPageUrl(config);
-  log(`Checking login page for Cloudflare: ${loginPageUrl}`);
-
-  const browser = await launchBrowser({
-    headless: !liveScan,
-    slowMo: 0,
-  });
-  const page = await newPreparedPage(browser);
-
-  try {
-    await page.goto(loginPageUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
-    await page.waitForNetworkIdle({ idleTime: 500, timeout: 8000 }).catch(() => {});
-
-    const gate = await detectAccessGate(page);
-    const turnstileOnPage = await pageHasTurnstileWidget(page);
-    const hasCloudflare = !!gate.blocked || turnstileOnPage;
-
-    if (hasCloudflare) {
-      log("Cloudflare detected — opening normal Chrome for manual sign-in.");
-      await browser.close().catch(() => {});
-      const session = await openBrowserForAuth(auth, options);
-      return { ...session, mode: "manual" };
-    }
-
-    log("No Cloudflare — signing in automatically...");
-    const result = await performLogin(
-      page,
-      {
-        ...auth,
-        loginUrl: loginPageUrl,
-        targetUrl: config.targetUrl,
-      },
-      {
-        navigateToTarget: true,
-        liveScan,
-        shouldCancel,
-        jobId,
-        forceAuto: true,
-        skipInitialGoto: true,
-      },
-    );
-
-    return {
-      browser,
-      page,
-      finalUrl: result.finalUrl,
-      title: result.title,
-      mode: "auto",
-    };
-  } catch (err) {
-    await browser.close().catch(() => {});
-    throw err;
-  }
+  return authenticateWithDetachedAutoLogin(auth, options);
 }
 
 /**
@@ -777,7 +1006,7 @@ export async function openBrowserForAuth(auth, options = {}) {
   const targetUrl = config.targetUrl || loginPageUrl;
   log(`Opening Chrome login page: ${loginPageUrl}`);
 
-  const { port } = await launchDetachedChrome(loginPageUrl);
+  const { port, child } = await launchDetachedChrome(loginPageUrl);
   log(
     "Normal Chrome opened — complete Turnstile, sign in, then click “Continue scan” in AppLens when you reach the dashboard.",
   );
@@ -798,7 +1027,7 @@ export async function openBrowserForAuth(auth, options = {}) {
     });
 
     browser = await connectToChrome(port);
-    browser._applensDebugPort = port;
+    tagChromeProcess(browser, { port, child });
 
     page = await findVerifiedAuthPage(browser, loginPageUrl, targetUrl);
     const verified = !!page;
@@ -905,13 +1134,14 @@ async function findSubmitButton(page, submitSelectors) {
   const direct = await queryFirstVisible(page, submitSelectors);
   if (direct) return direct;
 
-  const handle = await page.evaluateHandle(() => {
+  const handle = await page.evaluateHandle((patternSrc) => {
+    const pattern = new RegExp(patternSrc, "i");
     const buttons = Array.from(
       document.querySelectorAll("button, input[type='submit'], [role='button']"),
     );
     for (const btn of buttons) {
       const text = ((btn.textContent ?? "") + " " + (btn.getAttribute("value") ?? "")).trim();
-      if (!SUBMIT_TEXT_PATTERN.test(text)) continue;
+      if (!pattern.test(text)) continue;
       const rect = btn.getBoundingClientRect();
       const style = getComputedStyle(btn);
       if (rect.width <= 0 || rect.height <= 0) continue;
@@ -920,7 +1150,7 @@ async function findSubmitButton(page, submitSelectors) {
       return btn;
     }
     return null;
-  });
+  }, SUBMIT_TEXT_PATTERN.source);
 
   const element = handle.asElement();
   if (element && (await isVisibleHandle(page, element))) {
@@ -939,6 +1169,7 @@ export async function performLogin(page, auth, options = {}) {
     jobId = null,
     forceAuto = false,
     skipInitialGoto = false,
+    waitTurnstileBeforeFill = false,
   } = options;
   const accessGateOptions = { liveScan, onStep, shouldCancel, allowManual: liveScan && !forceAuto };
   const steps = [];
@@ -969,13 +1200,19 @@ export async function performLogin(page, auth, options = {}) {
 
     await page.goto(loginUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
     await page.waitForNetworkIdle({ idleTime: 500, timeout: 8000 }).catch(() => {});
+  } else if (config.cfClearance) {
+    // Cookie may already be applied by authenticateForScan; ensure it is present.
+    await applyCloudflareCookie(page, loginUrl, config.cfClearance).catch(() => {});
   }
 
   const gate = await detectAccessGate(page);
   const turnstileOnPage = await pageHasTurnstileWidget(page);
-  // Auto when no Cloudflare; manual only if forced or Cloudflare is present.
+  const passwordAlreadyVisible = !!(await queryFirstVisible(page, DEFAULT_PASSWORD_SELECTORS));
+
+  // Only force full manual when user asked, or Cloudflare interstitial has no login form.
+  // Embedded Turnstile on a login form still gets auto-filled credentials when forceAuto.
   const useManualLogin =
-    !forceAuto && (config.manualLogin || gate.blocked || turnstileOnPage);
+    !forceAuto && (config.manualLogin || (!!gate.blocked && !passwordAlreadyVisible));
 
   if (useManualLogin) {
     if (config.manualLogin) {
@@ -1023,15 +1260,29 @@ export async function performLogin(page, auth, options = {}) {
     return { success: true, finalUrl, title, steps };
   }
 
-  const usernameSelectors = config.usernameSelector
-    ? [config.usernameSelector]
-    : DEFAULT_USERNAME_SELECTORS;
-  const passwordSelectors = config.passwordSelector
-    ? [config.passwordSelector]
-    : DEFAULT_PASSWORD_SELECTORS;
-  const submitSelectors = config.submitSelector
-    ? [config.submitSelector]
-    : DEFAULT_SUBMIT_SELECTORS;
+  const usernameSelectors = sanitizeSelectorList(
+    config.usernameSelector,
+    DEFAULT_USERNAME_SELECTORS,
+  );
+  const passwordSelectors = sanitizeSelectorList(
+    config.passwordSelector,
+    DEFAULT_PASSWORD_SELECTORS,
+  );
+  const submitSelectors = sanitizeSelectorList(
+    config.submitSelector,
+    DEFAULT_SUBMIT_SELECTORS,
+  );
+
+  if (config.usernameSelector && !isUsableCssSelector(config.usernameSelector)) {
+    log(
+      `Ignoring invalid username selector "${config.usernameSelector}" — use a CSS selector like input[type="email"], not the email address itself.`,
+    );
+  }
+  if (config.passwordSelector && !isUsableCssSelector(config.passwordSelector)) {
+    log(
+      `Ignoring invalid password selector "${config.passwordSelector}" — use a CSS selector like input[type="password"].`,
+    );
+  }
 
   let passwordMatch = await waitForVisiblePassword(page, 3000);
 
@@ -1056,30 +1307,37 @@ export async function performLogin(page, auth, options = {}) {
   const role = await selectLoginRole(page, config.loginRole);
   if (role) log(`Selected account role: ${role}`);
 
+  // Wait for Turnstile Success before typing — avoids interacting while the challenge runs.
+  if (waitTurnstileBeforeFill && (await pageHasTurnstileWidget(page))) {
+    await waitForTurnstileBeforeSubmit(page, {
+      onStep: log,
+      shouldCancel,
+    });
+  }
+
   const usernameMatch = await queryFirstVisible(page, usernameSelectors);
   if (usernameMatch) {
     log(`Entering username (${usernameMatch.selector})`);
     await fillField(page, usernameMatch.handle, config.username);
-  } else if (!config.usernameSelector) {
+  } else {
     throw new Error(
-      "Email/username field not found on the login page. Add a custom username selector in Project settings.",
+      "Email/username field not found on the login page. Add a custom username selector in Project settings (CSS only, e.g. input[type=\"email\"]).",
     );
   }
+
+  // Password handle can go stale after Turnstile/DOM updates — re-query.
+  passwordMatch = (await queryFirstVisible(page, passwordSelectors)) ?? passwordMatch;
 
   log(`Entering password (${passwordMatch.selector})`);
   await fillField(page, passwordMatch.handle, config.password);
 
   const filled = await page.evaluate(
-    (userSel, passSel, username, password) => {
-      const userEl = userSel ? document.querySelector(userSel) : null;
-      const passEl = passSel ? document.querySelector(passSel) : null;
-      return {
-        usernameOk: !username || (userEl?.value ?? "") === username,
-        passwordOk: (passEl?.value ?? "") === password,
-      };
-    },
-    usernameMatch?.selector ?? config.usernameSelector,
-    passwordMatch.selector,
+    (userEl, passEl, username, password) => ({
+      usernameOk: !username || (userEl?.value ?? "") === username,
+      passwordOk: (passEl?.value ?? "") === password,
+    }),
+    usernameMatch.handle,
+    passwordMatch.handle,
     config.username,
     config.password,
   );
@@ -1088,6 +1346,14 @@ export async function performLogin(page, auth, options = {}) {
     throw new Error(
       "Could not enter the password into the login form. Add a custom password selector in Project settings.",
     );
+  }
+
+  // Ensure Turnstile still Success right before submit (Sign in must be enabled).
+  if (await pageHasTurnstileWidget(page)) {
+    await waitForTurnstileBeforeSubmit(page, {
+      onStep: log,
+      shouldCancel,
+    });
   }
 
   const submitMatch = await findSubmitButton(page, submitSelectors);
@@ -1131,7 +1397,7 @@ export async function testSiteLogin(auth, targetUrl = "") {
       steps,
     };
   } finally {
-    if (browser) await browser.close().catch(() => {});
+    if (browser) await closeBrowserSafely(browser, { timeoutMs: 5000 }).catch(() => {});
   }
 }
 
@@ -1146,6 +1412,6 @@ export async function loginAndGetCookieHeader(auth) {
   try {
     return getCookieHeader(session.page);
   } finally {
-    await session.browser.close().catch(() => {});
+    await closeBrowserSafely(session.browser, { timeoutMs: 5000 }).catch(() => {});
   }
 }

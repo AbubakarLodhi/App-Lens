@@ -213,7 +213,6 @@ export default function Screenshots() {
               <div className="gallery-info">
                 <strong>{shot.name}</strong>
                 <small>{new Date(shot.createdAt).toLocaleString()}</small>
-                <small>{shot.url}</small>
                 {shot.width && shot.height && (
                   <small>Full size: {shot.width}×{shot.height}px</small>
                 )}

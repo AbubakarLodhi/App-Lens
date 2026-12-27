@@ -8,7 +8,7 @@ import {
   extractLinksFromDocument,
   isBrokenLink,
 } from "../services/linkChecker";
-import { resolveTargetUrl } from "../services/urlUtils";
+import { formatDisplayUrl, resolveTargetUrl } from "../services/urlUtils";
 import type { LinkCheckResult } from "../types";
 
 export default function BrokenLinks() {
@@ -125,8 +125,8 @@ export default function BrokenLinks() {
                 <tr key={i} className={broken ? "row-broken" : undefined}>
                   <td>{row.text}</td>
                   <td>
-                    <a href={row.url} target="_blank" rel="noreferrer">
-                      {row.url}
+                    <a href={row.url} target="_blank" rel="noreferrer" title={row.url}>
+                      {formatDisplayUrl(row.url)}
                     </a>
                   </td>
                   <td className={statusClass(row)}>{statusLabel(row)}</td>

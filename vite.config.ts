@@ -35,7 +35,8 @@ async function handleCheckLinks(body: Record<string, unknown>, res: ServerRespon
   const { checkAllLinksAuthenticated } = await import("./server/linkCheck.js");
   const links = Array.isArray(body.links) ? body.links : [];
   const auth = body.auth ?? null;
-  const results = await checkAllLinksAuthenticated(links, auth);
+  const cookieHeader = typeof body.cookieHeader === "string" ? body.cookieHeader : "";
+  const results = await checkAllLinksAuthenticated(links, auth, { cookieHeader });
   res.setHeader("Content-Type", "application/json");
   res.end(JSON.stringify({ results }));
 }
@@ -386,13 +387,17 @@ export default defineConfig({
       "/api/cancel-scan-job": { target: "http://localhost:3001", changeOrigin: true },
       "/api/continue-manual-login": { target: "http://localhost:3001", changeOrigin: true },
       "/api/scan-job": { target: "http://localhost:3001", changeOrigin: true },
+      "/api/mobile": { target: "http://localhost:3001", changeOrigin: true },
+      "/api/api-tests": { target: "http://localhost:3001", changeOrigin: true },
       "/api/monitor": { target: "http://localhost:3001", changeOrigin: true },
       "/api/nl-tests": { target: "http://localhost:3001", changeOrigin: true },
       "/api/insights": { target: "http://localhost:3001", changeOrigin: true },
       "/api/shares": { target: "http://localhost:3001", changeOrigin: true },
-      "/api/public": { target: "http://localhost:3001", changeOrigin: true },
       "/api/ci": { target: "http://localhost:3001", changeOrigin: true },
       "/api/status-pages": { target: "http://localhost:3001", changeOrigin: true },
+      "/api/public": { target: "http://localhost:3001", changeOrigin: true },
+      "/api/scan-review": { target: "http://localhost:3001", changeOrigin: true },
+      "/api/explore": { target: "http://localhost:3001", changeOrigin: true },
     },
   },
 });

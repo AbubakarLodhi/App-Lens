@@ -69,6 +69,29 @@ export function updateLastLogin(id) {
   }
 }
 
+/** Refresh display name / avatar / provider link (used on Google/Apple sign-in). */
+export function updateUserProfile(id, { name, avatar, provider, providerId } = {}) {
+  const db = readDb();
+  const user = db.users.find((u) => u.id === id);
+  if (!user) return null;
+
+  if (typeof name === "string" && name.trim()) {
+    user.name = name.trim();
+  }
+  if (avatar !== undefined) {
+    user.avatar = avatar || null;
+  }
+  if (provider) {
+    user.provider = provider;
+  }
+  if (providerId) {
+    user.provider_id = providerId;
+  }
+  user.last_login_at = new Date().toISOString();
+  writeDb(db);
+  return user;
+}
+
 export function listUsers() {
   const db = readDb();
   return db.users.map((u) => ({

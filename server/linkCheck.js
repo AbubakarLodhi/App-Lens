@@ -1,7 +1,9 @@
 const BROWSER_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 AppLens/1.0";
 
-const CHECK_TIMEOUT_MS = 15000;
+const CHECK_TIMEOUT_MS = 8000;
+const LINK_CHECK_CONCURRENCY = 10;
+const MAX_LINKS_TO_CHECK = 60;
 
 const BOT_WALL_HOSTS = [
   "linkedin.com",
@@ -44,7 +46,7 @@ function unverifiedReason(message) {
   return `${message} — link may still work when opened in a browser`;
 }
 
-async function fetchLink(url, method, cookieHeader = "") {
+async function fetchLink(url, method, cookieHeader = "", timeoutMs = CHECK_TIMEOUT_MS) {
   const headers = {
     "User-Agent": BROWSER_UA,
     Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
@@ -57,7 +59,7 @@ async function fetchLink(url, method, cookieHeader = "") {
     method,
     redirect: "follow",
     headers,
-    signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 }
 
@@ -91,6 +93,7 @@ function classifyResponse(url, status) {
 
 export async function checkLinkHttp(url, options = {}) {
   const cookieHeader = options.cookieHeader ?? "";
+  const timeoutMs = options.timeoutMs ?? CHECK_TIMEOUT_MS;
   let parsed;
   try {
     parsed = new URL(url);
@@ -109,7 +112,7 @@ export async function checkLinkHttp(url, options = {}) {
   let lastError = null;
 
   try {
-    response = await fetchLink(url, "HEAD", cookieHeader);
+    response = await fetchLink(url, "HEAD", cookieHeader, timeoutMs);
   } catch (err) {
     lastError = err instanceof Error ? err.message : "Request failed";
   }
@@ -122,7 +125,7 @@ export async function checkLinkHttp(url, options = {}) {
 
   if (needsGet) {
     try {
-      response = await fetchLink(url, "GET", cookieHeader);
+      response = await fetchLink(url, "GET", cookieHeader, timeoutMs);
       lastError = null;
     } catch (err) {
       if (!response) {
@@ -145,39 +148,47 @@ export async function checkLinkHttp(url, options = {}) {
   return classifyResponse(url, response.status);
 }
 
-export async function checkAllLinksAuthenticated(links, auth) {
-  const { launchBrowser } = await import("./puppeteerUtils.js");
-  const { isAuthEnabled, performLogin, getCookieHeader } = await import("./siteAuth.js");
+async function mapPool(items, concurrency, worker) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
 
-  if (!isAuthEnabled(auth)) {
-    throw new Error("Authenticated link check requires login credentials.");
-  }
-
-  const browser = await launchBrowser();
-  try {
-    const page = await browser.newPage();
-    await performLogin(page, auth);
-    const cookieHeader = await getCookieHeader(page);
-
-    const sorted = [...links].sort((a, b) => a.url.localeCompare(b.url));
-    const results = [];
-
-    for (let i = 0; i < sorted.length; i++) {
-      const link = sorted[i];
-      const checked = await checkLinkHttp(link.url, { cookieHeader });
-      results.push({
-        url: link.url,
-        text: link.text,
-        ...checked,
-      });
-
-      if (i < sorted.length - 1) {
-        await new Promise((resolve) => setTimeout(resolve, 150));
-      }
+  async function run() {
+    while (nextIndex < items.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      results[index] = await worker(items[index], index);
     }
-
-    return results;
-  } finally {
-    await browser.close();
   }
+
+  const poolSize = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(Array.from({ length: poolSize }, () => run()));
+  return results;
+}
+
+/**
+ * Fast link check after crawl — uses cookies from the scan session when provided.
+ * Does NOT open Chrome again (that was causing long waits after automation finished).
+ */
+export async function checkAllLinksAuthenticated(links, auth, options = {}) {
+  const cookieHeader = typeof options.cookieHeader === "string" ? options.cookieHeader : "";
+  const onProgress = options.onProgress;
+
+  const sorted = [...links]
+    .filter((link) => link?.url)
+    .sort((a, b) => String(a.url).localeCompare(String(b.url)))
+    .slice(0, MAX_LINKS_TO_CHECK);
+
+  let completed = 0;
+  const results = await mapPool(sorted, LINK_CHECK_CONCURRENCY, async (link) => {
+    const checked = await checkLinkHttp(link.url, { cookieHeader });
+    completed += 1;
+    onProgress?.(completed, sorted.length);
+    return {
+      url: link.url,
+      text: link.text,
+      ...checked,
+    };
+  });
+
+  return results;
 }

@@ -44,7 +44,7 @@ export default function PreviewFrame({ url, onLoad, height = 400 }: PreviewFrame
         ref={iframeRef}
         src={resolvedUrl}
         title="Preview"
-        style={{ width: "100%", height, border: "1px solid #e5e7eb", borderRadius: 8 }}
+        style={{ width: "100%", height, border: "1px solid var(--border)", borderRadius: 8 }}
         onLoad={handleLoad}
         sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
       />
