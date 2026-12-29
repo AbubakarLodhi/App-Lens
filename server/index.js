@@ -121,3 +121,17 @@ server.on("error", (err) => {
 server.on("close", () => {
   console.error("AppLens API server closed.");
 });
+
+// Always exit on SIGTERM/SIGINT. Playwright adds its own SIGTERM handler while a browser is open,
+// which stops Node's default exit, so `node --watch` restarts hung on "Waiting for graceful termination".
+let shuttingDown = false;
+for (const signal of ["SIGTERM", "SIGINT"]) {
+  process.on(signal, () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    server.close();
+    server.closeAllConnections?.();
+    // Give Playwright a moment to close its browsers, then exit.
+    setTimeout(() => process.exit(0), 1500).unref();
+  });
+}

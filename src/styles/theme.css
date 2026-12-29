@@ -410,7 +410,7 @@ a {
 }
 
 /* Plain buttons used in toolbars inside pages */
-.page-content button:not(.btn):not(.icon-btn):not(.nav-link):not([class*="tab"]):not(.btn-link):not(.btn-danger-text):not(.password-toggle-btn):not(.glance-card):not(.result-panel-toggle):not(.live-scan-toggle):not(.mon-list-item):not(.nl-list-item):not(.option-card):not(.int-check) {
+.page-content button:not(.btn):not(.icon-btn):not(.nav-link):not([class*="tab"]):not(.btn-link):not(.btn-danger-text):not(.password-toggle-btn):not(.glance-card):not(.result-panel-toggle):not(.live-scan-toggle):not(.mon-list-item):not(.nl-list-item):not(.option-card):not(.int-check):not(.ex-evidence-shot) {
   border-radius: 100px;
 }
 

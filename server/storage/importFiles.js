@@ -12,6 +12,7 @@ import { testCollection, testRunCollection } from "../nlTests/store.js";
 import { shareCollection } from "../shares/store.js";
 import { ciBatchCollection, ciTokenCollection } from "../ci/store.js";
 import { statusCheckCollection, statusPageCollection } from "../status/store.js";
+import { exploreRunCollection } from "../explore/store.js";
 import { DATA_DIR } from "./collection.js";
 import { closePostgres, ensureSchema, query, usePostgres } from "./postgres.js";
 import { isValidKey, putBlob } from "./blobs.js";
@@ -33,6 +34,7 @@ const collections = [
   ciBatchCollection,
   statusPageCollection,
   statusCheckCollection,
+  exploreRunCollection,
 ];
 let docs = 0;
 let skipped = 0;
@@ -64,7 +66,7 @@ for (const c of collections) {
 }
 
 let images = 0;
-for (const area of ["monitoring", "nl-tests"]) {
+for (const area of ["monitoring", "nl-tests", "explore"]) {
   const root = path.join(DATA_DIR, area);
   if (!fs.existsSync(root)) continue;
   for (const dir of fs.readdirSync(root, { withFileTypes: true })) {

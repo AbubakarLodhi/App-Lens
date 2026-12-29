@@ -15,7 +15,7 @@ import os from "os";
 
 const CLI_BIN = process.env.CLAUDE_CLI_PATH || "claude";
 export const CLI_MODEL = process.env.MONITOR_AI_CLI_MODEL || "sonnet";
-export const API_MODEL = process.env.MONITOR_AI_MODEL || "claude-sonnet-5-5";
+export const API_MODEL = process.env.MONITOR_AI_MODEL || "claude-sonnet-5-6";
 const DEFAULT_TIMEOUT_MS = 4 * 60_000;
 const MAX_API_IMAGE_BYTES = 3_500_000;
 
@@ -101,7 +101,8 @@ async function runApi({ system, prompt, schema, images, timeoutMs }) {
     const buf = fs.readFileSync(img.path);
     if (buf.length > MAX_API_IMAGE_BYTES) continue;
     content.push({ type: "text", text: `${img.label}:` });
-    content.push({ type: "image", source: { type: "base64", media_type: "image/png", data: buf.toString("base64") } });
+    const mediaType = /\.jpe?g$/i.test(img.path) ? "image/jpeg" : /\.webp$/i.test(img.path) ? "image/webp" : "image/png";
+    content.push({ type: "image", source: { type: "base64", media_type: mediaType, data: buf.toString("base64") } });
   }
   if (schema) {
     content.push({ type: "text", text: `Reply with only a JSON object matching this schema:\n${JSON.stringify(schema)}` });
@@ -117,7 +118,8 @@ async function runApi({ system, prompt, schema, images, timeoutMs }) {
     body: JSON.stringify({
       model: API_MODEL,
       max_tokens: 4000,
-      system,
+      // The system prompt repeats on every agent step: let the API cache it (applies once it is long enough).
+      system: system ? [{ type: "text", text: system, cache_control: { type: "ephemeral" } }] : undefined,
       messages: [{ role: "user", content }],
     }),
     signal: AbortSignal.timeout(timeoutMs),

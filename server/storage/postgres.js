@@ -1,6 +1,6 @@
 /**
  * Postgres connection + schema for AppLens feature data (monitoring, plain-English tests,
- * shares, CI, status pages) and stored images. Enabled when DATABASE_URL is set.
+ * shares, CI, status pages, Claude explorations) and stored images. Enabled when DATABASE_URL is set.
  */
 import pg from "pg";
 
@@ -17,6 +17,7 @@ export const TABLES = [
   "ci_batches",
   "status_pages",
   "status_checks",
+  "explore_runs",
 ];
 
 let pool = null;

@@ -11,6 +11,14 @@ export interface ExploreFinding {
   step?: number;
 }
 
+export interface ExploreAction {
+  type: string;
+  label: string;
+  value: string;
+  reason: string;
+  expect: string;
+}
+
 export interface ExploreStep {
   n: number;
   at: string;
@@ -21,7 +29,11 @@ export interface ExploreStep {
   findings: ExploreFinding[];
   consoleErrors: string[];
   failedRequests: string[];
-  action: { type: string; label: string; value: string; reason: string; expect: string };
+  action: ExploreAction;
+  /** All actions run in this step (several form fills plus a click, for example). */
+  actions?: ExploreAction[];
+  /** Whether Claude saw a screenshot this step, or read the page as text. */
+  sawScreenshot?: boolean;
   outcome: string;
   status: "ok" | "error" | "blocked";
 }
@@ -33,6 +45,13 @@ export interface ExploreReport {
   findings: (ExploreFinding & { steps: number[]; reproduce: string; fix: string })[];
   journeys: { name: string; result: "passed" | "failed" | "partial"; note: string; instructions: string }[];
   leads?: { lead: string; result: "confirmed" | "not-reproduced" | "explained" | "not-checked"; note: string }[];
+  rechecks?: { bug: string; result: "fixed" | "still-broken" | "not-checked"; note: string }[];
+}
+
+export interface ExploreAiInfo {
+  provider: "cli" | "api" | "off";
+  model: string;
+  note: string;
 }
 
 export interface ExploreJob {
@@ -42,6 +61,11 @@ export interface ExploreJob {
   source?: "scan" | "explore";
   scanKey?: string | null;
   leads?: string[];
+  knownBugs?: { title: string; severity: Severity; reproduce: string }[];
+  recheckFrom?: { id: string; finishedAt: string | null } | null;
+  scanPages?: string[];
+  pagesVisited?: string[];
+  screenshotsSent?: number;
   viewport: string;
   maxSteps: number;
   allowSubmit: boolean;
@@ -69,6 +93,7 @@ export interface ExploreJobSummary {
   finishedAt: string | null;
   stepCount: number;
   verdict: ExploreReport["verdict"] | null;
+  findingCount?: number;
   source?: "scan" | "explore";
   scanKey?: string | null;
 }
@@ -94,7 +119,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const exploreApi = {
-  defaults: (url: string) => request<{ allowSubmit: boolean }>(`/defaults?url=${encodeURIComponent(url)}`),
+  defaults: (url: string) => request<{ allowSubmit: boolean; ai: ExploreAiInfo }>(`/defaults?url=${encodeURIComponent(url)}`),
   list: () => request<{ jobs: ExploreJobSummary[] }>("").then((d) => d.jobs),
   start: (input: {
     url: string;

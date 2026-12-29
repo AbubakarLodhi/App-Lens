@@ -23,6 +23,15 @@ const LEAD = {
   "not-checked": { icon: "…", label: "Not checked" },
 } as const;
 
+const RECHECK = {
+  fixed: { icon: "✓", label: "Fixed" },
+  "still-broken": { icon: "✕", label: "Still broken" },
+  "not-checked": { icon: "…", label: "Not checked" },
+} as const;
+
+/** Older reports kept the "K1." / "L2." labels from the prompt. */
+const unlabel = (t: string) => t.replace(/^\s*[KL]\d+(?:[.:)-]\s*|\s+)/, "");
+
 export const scanAgentEnabled = () => localStorage.getItem(SETTING) !== "off";
 
 /** Latest screenshot of a job, loaded with the auth header. */
@@ -158,7 +167,7 @@ export default function ScanAgent({ analysis }: { analysis: PageAnalysis }) {
         </span>
         <div className="sa-title">
           <h2>Agent deep check</h2>
-          <p>Claude uses the site in a real browser, checks what the scan flagged, re-tests failing APIs and walks the main journeys.</p>
+          <p>Claude uses the site in a real browser, rechecks bugs from its last run, checks what the scan flagged, re-tests failing APIs and walks the main journeys.</p>
         </div>
         <label className="sa-switch" title="Start the agent automatically after every Scan Now">
           <input type="checkbox" checked={enabled} onChange={toggle} />
@@ -182,7 +191,7 @@ export default function ScanAgent({ analysis }: { analysis: PageAnalysis }) {
             <p>Starting the agent…</p>
           ) : (
             <>
-              <p>{enabled ? "Waiting for the scan…" : "The agent is off for new scans. Run it on this scan when you want a deeper look (about 2–4 minutes)."}</p>
+              <p>{enabled ? "Waiting for the scan…" : "The agent is off for new scans. Run it on this scan when you want a deeper look (about 1–2 minutes)."}</p>
               {!enabled && (
                 <button type="button" className="btn btn-primary btn-sm" onClick={() => void start()}>
                   Run the agent on this scan
@@ -206,7 +215,8 @@ export default function ScanAgent({ analysis }: { analysis: PageAnalysis }) {
               <span style={{ width: `${progress}%` }} className="run" />
             </div>
             <small className="sa-sub">
-              {job.steps.length}/{job.maxSteps} steps · {job.leads?.length ?? 0} scan leads to check · {job.findings.length} problem
+              {job.steps.length}/{job.maxSteps} steps · {job.leads?.length ?? 0} scan leads
+              {job.knownBugs?.length ? ` · ${job.knownBugs.length} old bug${job.knownBugs.length === 1 ? "" : "s"} to recheck` : ""} · {job.findings.length} problem
               {job.findings.length === 1 ? "" : "s"} spotted
             </small>
             {job.steps.length > 0 && (
@@ -249,6 +259,25 @@ export default function ScanAgent({ analysis }: { analysis: PageAnalysis }) {
             <p>{r.summary}</p>
           </div>
 
+          {r.rechecks && r.rechecks.length > 0 && (
+            <>
+              <h3 className="ex-sub">Bugs from the last run</h3>
+              <ul className="sa-leads">
+                {r.rechecks.map((c, i) => (
+                  <li key={i}>
+                    <span className={`ex-pill ex-rc-${c.result}`}>
+                      <span aria-hidden="true">{RECHECK[c.result]?.icon}</span> {RECHECK[c.result]?.label ?? c.result}
+                    </span>
+                    <span>
+                      <strong>{unlabel(c.bug)}</strong>
+                      <small>{c.note}</small>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+
           {r.leads && r.leads.length > 0 && (
             <>
               <h3 className="ex-sub">What the scan flagged, checked by the agent</h3>
@@ -259,7 +288,7 @@ export default function ScanAgent({ analysis }: { analysis: PageAnalysis }) {
                       <span aria-hidden="true">{LEAD[l.result]?.icon}</span> {LEAD[l.result]?.label ?? l.result}
                     </span>
                     <span>
-                      <strong>{l.lead}</strong>
+                      <strong>{unlabel(l.lead)}</strong>
                       <small>{l.note}</small>
                     </span>
                   </li>

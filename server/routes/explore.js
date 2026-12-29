@@ -1,16 +1,16 @@
 import { Router } from "express";
-import fs from "fs";
 import { verifyToken } from "../auth.js";
 import {
+  aiInfo,
   defaultAllowSubmit,
   getJob,
   listJobs,
   publicJob,
   runningJobFor,
-  shotPath,
   startExploration,
   stopJob,
 } from "../explore/agent.js";
+import { sendShot } from "../explore/store.js";
 
 const router = Router();
 
@@ -26,10 +26,10 @@ function requireUser(req, res) {
   return userId;
 }
 
-function ownJob(req, res) {
+async function ownJob(req, res) {
   const userId = requireUser(req, res);
   if (!userId) return null;
-  const job = getJob(req.params.id);
+  const job = await getJob(req.params.id);
   if (!job || job.userId !== userId) {
     res.status(404).json({ error: "Exploration not found." });
     return null;
@@ -39,47 +39,44 @@ function ownJob(req, res) {
 
 router.get("/explore/defaults", (req, res) => {
   const url = String(req.query.url ?? "");
-  res.json({ allowSubmit: defaultAllowSubmit(url) });
+  res.json({ allowSubmit: defaultAllowSubmit(url), ai: aiInfo() });
 });
 
-router.get("/explore", (req, res) => {
+router.get("/explore", async (req, res) => {
   const userId = requireUser(req, res);
   if (!userId) return;
-  res.json({ jobs: listJobs(userId) });
+  res.json({ jobs: await listJobs(userId) });
 });
 
-router.post("/explore", (req, res) => {
+router.post("/explore", async (req, res) => {
   const userId = requireUser(req, res);
   if (!userId) return;
   const running = runningJobFor(userId);
   if (running) return res.status(409).json({ error: "You already have an exploration running.", job: publicJob(running) });
   try {
     const { url, goal, maxSteps, viewport, allowSubmit, email, password, scan, source } = req.body ?? {};
-    const job = startExploration({ userId, url, goal, maxSteps, viewport, allowSubmit, email, password, scan, source });
+    const job = await startExploration({ userId, url, goal, maxSteps, viewport, allowSubmit, email, password, scan, source });
     res.status(201).json({ job: publicJob(job) });
   } catch (e) {
     res.status(e?.status ?? 500).json({ error: String(e?.message ?? e) });
   }
 });
 
-router.get("/explore/:id", (req, res) => {
-  const job = ownJob(req, res);
+router.get("/explore/:id", async (req, res) => {
+  const job = await ownJob(req, res);
   if (job) res.json({ job: publicJob(job) });
 });
 
-router.post("/explore/:id/stop", (req, res) => {
-  const job = ownJob(req, res);
-  if (job) res.json({ job: publicJob(stopJob(job.id)) });
+router.post("/explore/:id/stop", async (req, res) => {
+  const job = await ownJob(req, res);
+  if (job) res.json({ job: publicJob(stopJob(job.id) ?? job) });
 });
 
-router.get("/explore/:id/shot/:n", (req, res) => {
-  const job = ownJob(req, res);
+router.get("/explore/:id/shot/:n", async (req, res) => {
+  const job = await ownJob(req, res);
   if (!job) return;
   const n = Number.parseInt(req.params.n, 10);
-  const file = Number.isFinite(n) && n > 0 ? shotPath(job, n) : null;
-  if (!file || !fs.existsSync(file)) return res.status(404).end();
-  res.setHeader("Cache-Control", "private, max-age=3600");
-  res.type("image/jpeg").sendFile(file);
+  await sendShot(res, job.id, n);
 });
 
 export default router;

@@ -6,6 +6,8 @@ import {
   exploreApi,
   type ExploreJob,
   type ExploreJobSummary,
+  type ExploreAction,
+  type ExploreAiInfo,
   type ExploreStep,
 } from "../services/exploreApi";
 import { nlTestApi } from "../services/nlTestApi";
@@ -31,7 +33,20 @@ const RESULT = {
   partial: { icon: "!", label: "Partly worked" },
 } as const;
 
-function actionText(a: ExploreStep["action"]) {
+const RECHECK = {
+  fixed: { icon: "✓", label: "Fixed" },
+  "still-broken": { icon: "✕", label: "Still broken" },
+  "not-checked": { icon: "–", label: "Not checked" },
+} as const;
+
+const LEAD = {
+  confirmed: { icon: "✕", label: "Confirmed" },
+  "not-reproduced": { icon: "✓", label: "False alarm" },
+  explained: { icon: "i", label: "Explained" },
+  "not-checked": { icon: "–", label: "Not checked" },
+} as const;
+
+function actionText(a: ExploreAction) {
   switch (a.type) {
     case "click": return `Click ${a.label || "element"}`;
     case "fill": return `Type "${a.value}" into ${a.label || "a field"}`;
@@ -41,10 +56,17 @@ function actionText(a: ExploreStep["action"]) {
     case "scroll": return `Scroll ${a.value || "down"}`;
     case "back": return "Go back";
     case "goto": return `Open ${a.value}`;
+    case "request": return `Re-test ${a.value}`;
+    case "inspect": return `Read the page code: ${a.value}`;
     case "finish": return "Finish exploring";
     default: return a.type;
   }
 }
+
+/** Older reports kept the "K1." / "L2." labels from the prompt. */
+const unlabel = (t: string) => t.replace(/^\s*[KL]\d+(?:[.:)-]\s*|\s+)/, "");
+
+const stepText = (s: ExploreStep) => (s.actions?.length ? s.actions : [s.action]).map(actionText).join(" → ");
 
 const elapsed = (from: string, to?: string | null) => {
   const s = Math.max(0, Math.round(((to ? new Date(to).getTime() : Date.now()) - new Date(from).getTime()) / 1000));
@@ -152,7 +174,7 @@ export default function Explore() {
                       <span className="ex-history-main">
                         <strong>{h.goal || "General exploration"}</strong>
                         <small>
-                          {h.url} · {h.stepCount} steps · {new Date(h.startedAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
+                          {h.url} · {h.stepCount} steps{h.verdict ? ` · ${h.findingCount ?? 0} problem${h.findingCount === 1 ? "" : "s"}` : ""} · {new Date(h.startedAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
                         </small>
                       </span>
                       <span className={`ex-pill ex-st-${h.verdict ?? h.status}`}>
@@ -185,12 +207,19 @@ function SetupForm({ initialUrl, onStarted }: { initialUrl: string; onStarted: (
   const [password, setPassword] = useState("");
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [ai, setAi] = useState<ExploreAiInfo | null>(null);
 
   // Default: allow form submits on local/staging hosts only.
   useEffect(() => {
-    if (touchedSubmit || !url) return;
+    if (!url) return;
     const t = setTimeout(() => {
-      exploreApi.defaults(url).then((d) => setAllowSubmit(d.allowSubmit)).catch(() => {});
+      exploreApi
+        .defaults(url)
+        .then((d) => {
+          setAi(d.ai);
+          if (!touchedSubmit) setAllowSubmit(d.allowSubmit);
+        })
+        .catch(() => {});
     }, 300);
     return () => clearTimeout(t);
   }, [url, touchedSubmit]);
@@ -229,7 +258,10 @@ function SetupForm({ initialUrl, onStarted }: { initialUrl: string; onStarted: (
         </span>
         <div>
           <h2 className="ex-h2">Start an exploration</h2>
-          <p>Each step takes Claude about 5–15 seconds, so 15 steps take roughly 2–4 minutes. You can watch it live and stop at any time.</p>
+          <p>
+            Claude reads each page as text and only looks at a screenshot when the page changes, so 15 steps take about 1–2 minutes. If you explored
+            this site before, it first rechecks the bugs found last time. You can watch it live and stop at any time.
+          </p>
         </div>
       </div>
 
@@ -318,6 +350,8 @@ function SetupForm({ initialUrl, onStarted }: { initialUrl: string; onStarted: (
         <li>Stops after the step limit or when you press Stop</li>
       </ul>
 
+      {ai && ai.provider !== "api" && <p className={`ex-ai-note${ai.provider === "off" ? " off" : ""}`}>{ai.note}</p>}
+
       {error && <div className="alert alert-warning">{error}</div>}
 
       <button type="submit" className="btn btn-primary ex-start" disabled={starting || !url}>
@@ -386,6 +420,20 @@ function JobView({ job, onStop }: { job: ExploreJob; onStop: () => void }) {
             <div className="ex-progress" aria-hidden="true">
               <span style={{ width: `${progress}%` }} className={running ? "run" : ""} />
             </div>
+            {(job.knownBugs?.length || job.leads?.length) ? (
+              <div className="ex-chips">
+                {job.knownBugs?.length ? (
+                  <span>
+                    {running ? "Rechecking" : "Rechecked"} {job.knownBugs.length} bug{job.knownBugs.length === 1 ? "" : "s"} from the last run
+                  </span>
+                ) : null}
+                {job.leads?.length ? (
+                  <span>
+                    {running ? "Checking" : "Checked"} {job.leads.length} scan lead{job.leads.length === 1 ? "" : "s"}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
             {running && (
               <button type="button" className="btn btn-secondary btn-sm" onClick={onStop}>
                 Stop
@@ -405,8 +453,11 @@ function JobView({ job, onStop }: { job: ExploreJob; onStop: () => void }) {
                   <button type="button" onClick={() => setSelected(s.n)}>
                     <span className="ex-step-n">{s.n}</span>
                     <span className="ex-step-body">
-                      {s.journey && <span className="ex-journey">{s.journey}</span>}
-                      <strong>{actionText(s.action)}</strong>
+                      <span className="ex-step-tags">
+                        {s.journey && <span className="ex-journey">{s.journey}</span>}
+                        {s.sawScreenshot === false && <span className="ex-mode" title="Claude read this page as text, without a screenshot">text only</span>}
+                      </span>
+                      <strong>{stepText(s)}</strong>
                       <small className="ex-obs">{s.observation}</small>
                       {s.outcome && <small className="ex-outcome">{s.outcome}</small>}
                       {s.findings.map((f, i) => (
@@ -484,8 +535,56 @@ function ReportView({ job, onShowStep }: { job: ExploreJob; onShowStep: (n: numb
           <span><b>{r.journeys.length}</b> journeys</span>
           <span><b className="bad">{counts.critical + counts.high}</b> serious problems</span>
           <span><b>{counts.medium + counts.low}</b> minor problems</span>
+          {job.pagesVisited?.length ? <span><b>{job.pagesVisited.length}</b> page{job.pagesVisited.length === 1 ? "" : "s"} visited</span> : null}
         </div>
       </div>
+
+      {r.rechecks && r.rechecks.length > 0 && (
+        <>
+          <h3 className="ex-sub">
+            Bugs from the last run
+            {job.recheckFrom?.finishedAt && <small> · found {new Date(job.recheckFrom.finishedAt).toLocaleDateString()}</small>}
+          </h3>
+          <ul className="ex-checks">
+            {r.rechecks.map((c, i) => {
+              const m = RECHECK[c.result] ?? RECHECK["not-checked"];
+              return (
+                <li key={i}>
+                  <span className={`ex-pill ex-rc-${c.result}`}>
+                    <span aria-hidden="true">{m.icon}</span> {m.label}
+                  </span>
+                  <span>
+                    <strong>{unlabel(c.bug)}</strong>
+                    <small>{c.note}</small>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+
+      {r.leads && r.leads.length > 0 && (
+        <>
+          <h3 className="ex-sub">What the quick scan flagged, checked by Claude</h3>
+          <ul className="ex-checks">
+            {r.leads.map((c, i) => {
+              const m = LEAD[c.result] ?? LEAD["not-checked"];
+              return (
+                <li key={i}>
+                  <span className={`ex-pill ex-ld-${c.result}`}>
+                    <span aria-hidden="true">{m.icon}</span> {m.label}
+                  </span>
+                  <span>
+                    <strong>{unlabel(c.lead)}</strong>
+                    <small>{c.note}</small>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
 
       {r.findings.length > 0 && (
         <>
@@ -506,15 +605,7 @@ function ReportView({ job, onShowStep }: { job: ExploreJob; onShowStep: (n: numb
                   </details>
                 )}
                 {f.fix && <p className="ex-fix"><b>Likely fix:</b> {f.fix}</p>}
-                {f.steps?.length > 0 && (
-                  <div className="ex-step-links">
-                    {f.steps.map((n) => (
-                      <button type="button" key={n} onClick={() => onShowStep(n)}>
-                        See step {n}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                {f.steps?.length > 0 && <Evidence job={job} steps={f.steps} onShowStep={onShowStep} />}
               </li>
             ))}
           </ol>
@@ -553,8 +644,51 @@ function ReportView({ job, onShowStep }: { job: ExploreJob; onShowStep: (n: numb
         </>
       )}
       <p className="ex-meta">
-        Explored {job.url} · {job.viewport === "mobile" ? "phone" : "desktop"} · {job.provider === "cli" ? "your Claude subscription" : "Claude API"} ({job.model})
+        Explored {job.url} · {job.viewport === "mobile" ? "phone" : "desktop"} · {elapsed(job.startedAt, job.finishedAt)}
+        {job.screenshotsSent != null && ` · looked at ${job.screenshotsSent} screenshot${job.screenshotsSent === 1 ? "" : "s"} in ${job.steps.length} steps`} · {job.provider === "cli" ? "your Claude subscription" : "Claude API"} ({job.model})
       </p>
     </section>
+  );
+}
+
+/** Proof for a finding: the first step's screenshot plus console and network errors from its steps. */
+function Evidence({ job, steps, onShowStep }: { job: ExploreJob; steps: number[]; onShowStep: (n: number) => void }) {
+  const first = steps[0] ?? null;
+  const src = useShot(job.id, first);
+  const logs = [
+    ...new Set(
+      steps.flatMap((n) => {
+        const s = job.steps.find((x) => x.n === n);
+        return s ? [...s.failedRequests, ...s.consoleErrors] : [];
+      }),
+    ),
+  ].slice(0, 3);
+  return (
+    <div className="ex-evidence">
+      {src && first != null && (
+        <button type="button" className="ex-evidence-shot" onClick={() => onShowStep(first)} aria-label={`Show step ${first}`}>
+          <img src={src} alt={`Screenshot of step ${first}`} />
+          <span>Step {first}</span>
+        </button>
+      )}
+      <div className="ex-evidence-side">
+        {logs.length > 0 && (
+          <ul className="ex-evidence-logs">
+            {logs.map((l, i) => (
+              <li key={i}>
+                <code className={/^warning:/i.test(l) ? "warn" : ""}>{l}</code>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="ex-step-links">
+          {steps.map((n) => (
+            <button type="button" key={n} onClick={() => onShowStep(n)}>
+              See step {n}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
   );
 }

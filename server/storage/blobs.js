@@ -9,7 +9,7 @@ import path from "path";
 import { DATA_DIR } from "./collection.js";
 import { query, usePostgres } from "./postgres.js";
 
-const KEY_RE = /^(monitoring|nl-tests)\/[\w-]+\/[\w.-]+\.(png|jpg)$/;
+const KEY_RE = /^(monitoring|nl-tests|explore)\/[\w-]+\/[\w.-]+\.(png|jpg)$/;
 const CACHE_DIR = path.join(os.tmpdir(), "applens-blobs");
 
 export function isValidKey(key) {
@@ -62,7 +62,7 @@ export async function removeBlobs(keys) {
 
 /** Remove every blob under "monitoring/<id>/" or "nl-tests/<id>/". */
 export async function removeBlobFolder(prefix) {
-  if (!/^(monitoring|nl-tests)\/[\w-]+$/.test(prefix)) throw new Error(`Invalid folder: ${prefix}`);
+  if (!/^(monitoring|nl-tests|explore)\/[\w-]+$/.test(prefix)) throw new Error(`Invalid folder: ${prefix}`);
   if (usePostgres()) {
     await query("DELETE FROM blobs WHERE key LIKE $1", [`${prefix}/%`]);
     return;
