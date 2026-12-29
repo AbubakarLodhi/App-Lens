@@ -18,6 +18,7 @@ import { randomUUID } from "crypto";
 import { aiModel, aiProvider, askClaude } from "../ai/claude.js";
 import { closePage, gotoSettled, launchChromium, newDevicePage, waitForNetworkQuiet } from "../browser/playwright.js";
 import { collectCandidates, describeCandidates } from "../nlTests/resolver.js";
+import { compactScan } from "../scanReview/review.js";
 
 const REF_ATTR = "data-applens-ref";
 const ROOT = path.join(os.tmpdir(), "applens-explore");
@@ -59,17 +60,19 @@ const STEP_SCHEMA = {
     action: {
       type: "object",
       properties: {
-        type: { type: "string", enum: ["click", "fill", "select", "check", "press", "scroll", "back", "goto", "finish"] },
+        type: { type: "string", enum: ["click", "fill", "select", "check", "press", "scroll", "back", "goto", "request", "finish"] },
         ref: { type: "string", description: "Element number from the list (#12 -> '12') for click/fill/select/check. Else empty." },
         value: {
           type: "string",
-          description: "Text to type, option label, key name (Enter, Escape), 'down'/'up' for scroll, or a same-site URL for goto. Else empty.",
+          description:
+            "Text to type, option label, key name (Enter, Escape), 'down'/'up' for scroll, a same-site URL for goto, or 'METHOD /path' for request (re-test an API). Else empty.",
         },
+        body: { type: "string", description: "JSON body for a POST/PUT/PATCH request. Else empty." },
         label: { type: "string", description: "Human name of the target, e.g. 'Sign up button'." },
         reason: { type: "string", description: "Why this action, one short sentence." },
         expect: { type: "string", description: "What should happen if the site works, one short sentence." },
       },
-      required: ["type", "ref", "value", "label", "reason", "expect"],
+      required: ["type", "ref", "value", "body", "label", "reason", "expect"],
       additionalProperties: false,
     },
   },
@@ -102,6 +105,21 @@ const REPORT_SCHEMA = {
         additionalProperties: false,
       },
     },
+    leads: {
+      type: "array",
+      maxItems: 12,
+      description: "One entry per quick-scan lead you were given (empty if none): what you found when you checked it.",
+      items: {
+        type: "object",
+        properties: {
+          lead: { type: "string" },
+          result: { type: "string", enum: ["confirmed", "not-reproduced", "explained", "not-checked"] },
+          note: { type: "string", description: "One sentence: what you saw, or why it happens." },
+        },
+        required: ["lead", "result", "note"],
+        additionalProperties: false,
+      },
+    },
     journeys: {
       type: "array",
       maxItems: 6,
@@ -122,7 +140,7 @@ const REPORT_SCHEMA = {
       },
     },
   },
-  required: ["verdict", "headline", "summary", "findings", "journeys"],
+  required: ["verdict", "headline", "summary", "findings", "journeys", "leads"],
   additionalProperties: false,
 };
 
@@ -138,6 +156,9 @@ const SYSTEM = [
   "Never try to pay, buy, delete, unsubscribe, send messages or log out: AppLens blocks those.",
   "Report a finding only for a real problem you can see: errors, broken or dead controls, wrong results,",
   "layout breakage, unreadable or missing content, accessibility blockers. Do not report the same problem twice.",
+  "When the prompt lists leads from AppLens's quick automated scan, check those first: reproduce each in the browser,",
+  "re-test failing API calls with the 'request' action, and find out why they fail; then cover the main journeys.",
+  "A lead you can't reproduce is worth saying so, not a finding.",
   "Choose 'finish' when the main journeys are covered or the site has nothing left to test.",
 ].join(" ");
 
@@ -191,6 +212,8 @@ export function listJobs(userId) {
       finishedAt: j.finishedAt,
       stepCount: j.steps.length,
       verdict: j.report?.verdict ?? null,
+      source: j.source,
+      scanKey: j.scanKey,
     }));
 }
 
@@ -221,7 +244,7 @@ function pruneJobs() {
   }
 }
 
-export function startExploration({ userId, url, goal = "", maxSteps = 15, viewport = "desktop", allowSubmit, email = "", password = "" }) {
+export function startExploration({ userId, url, goal = "", maxSteps = 15, viewport = "desktop", allowSubmit, email = "", password = "", scan = null, source = "explore" }) {
   if (aiProvider() === "off") {
     const err = new Error("Claude is turned off on this server (MONITOR_AI_PROVIDER=off).");
     err.status = 503;
@@ -249,6 +272,9 @@ export function startExploration({ userId, url, goal = "", maxSteps = 15, viewpo
     userId,
     url: start.href,
     goal: String(goal).slice(0, 300),
+    source: source === "scan" ? "scan" : "explore",
+    scanKey: scan ? String(scan.scanKey ?? "").slice(0, 300) : null,
+    leads: scan ? buildLeads(scan) : [],
     viewport: viewport === "mobile" ? "mobile" : "desktop",
     maxSteps: Math.min(40, Math.max(5, Number(maxSteps) || 15)),
     allowSubmit: allowSubmit ?? defaultAllowSubmit(start.href),
@@ -324,6 +350,7 @@ async function runJob(job) {
 
     for (let n = 1; n <= job.maxSteps; n++) {
       if (job.stopRequested) break;
+      if (page.isClosed()) throw new Error("AppLens's browser closed during the exploration (often a server restart). Run it again.");
       await waitForNetworkQuiet(page, { idleMs: 400, timeoutMs: 4000 });
 
       const shot = shotPath(job, n);
@@ -353,6 +380,9 @@ async function runJob(job) {
         recent.join("\n") || "(none yet)",
         "",
         `Problems already reported (do not repeat): ${job.findings.map((f) => f.title).join("; ") || "none"}`,
+        ...(job.leads.length
+          ? ["", "<quick-scan-leads> (from AppLens's automated scan; check them, they may be false alarms)", ...job.leads.map((l, i) => `L${i + 1}. ${l}`), "</quick-scan-leads>"]
+          : []),
         "",
         "<page-data>",
         `New console messages: ${consoleNow.join(" | ") || "none"}`,
@@ -415,8 +445,14 @@ async function runJob(job) {
       try {
         step.outcome = await perform(job, page, action, candidates);
       } catch (e) {
+        const msg = String(e?.message ?? e);
+        // AppLens's own browser died (server restart, crash): not a bug in the site.
+        if (page.isClosed() || /Target (page, context or browser )?(has been )?closed|Browser has been closed/i.test(msg)) {
+          job.steps.pop();
+          throw new Error("AppLens's browser closed during the exploration (often a server restart). Run it again.");
+        }
         step.status = "error";
-        step.outcome = `Action failed: ${String(e?.message ?? e).split("\n")[0].slice(0, 200)}`;
+        step.outcome = `Action failed: ${msg.split("\n")[0].slice(0, 200)}`;
       }
       if (step.outcome.startsWith("Blocked")) step.status = "blocked";
 
@@ -463,6 +499,7 @@ function actionText(a) {
     case "scroll": return `Scrolling ${a.value || "down"}`;
     case "back": return "Going back";
     case "goto": return `Opening ${a.value}`;
+    case "request": return `Re-testing ${a.value}`;
     default: return a.type;
   }
 }
@@ -530,6 +567,35 @@ async function perform(job, page, action, candidates) {
       await page.goBack({ timeout: 10_000 });
       return "Went back.";
     }
+    case "request": {
+      const m = String(action.value || "").trim().match(/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)/i);
+      if (!m) return "Skipped: request needs 'METHOD /path'.";
+      const method = m[1].toUpperCase();
+      const target = new URL(m[2], page.url()).href;
+      if (!sameOrigin(target, job.url)) return `Skipped: ${target.slice(0, 100)} is on another site.`;
+      if (method === "DELETE") return "Blocked: AppLens never sends DELETE requests.";
+      if (!["GET", "HEAD", "OPTIONS"].includes(method) && !job.allowSubmit) return "Blocked: sending data is turned off for this exploration.";
+      const res = await page.evaluate(
+        async ({ method, target, body }) => {
+          const started = performance.now();
+          try {
+            const r = await fetch(target, {
+              method,
+              credentials: "include",
+              headers: body ? { "Content-Type": "application/json" } : {},
+              body: body || undefined,
+            });
+            const text = await r.text();
+            return { status: r.status, type: r.headers.get("content-type") || "", ms: Math.round(performance.now() - started), text: text.slice(0, 300) };
+          } catch (e) {
+            return { error: String(e) };
+          }
+        },
+        { method, target, body: ["GET", "HEAD", "OPTIONS"].includes(method) ? "" : fillSecrets(job, action.body || "") },
+      );
+      if (res.error) return `Request failed: ${res.error.slice(0, 160)}`;
+      return `${method} ${target.slice(0, 120)} -> ${res.status} (${res.ms} ms, ${res.type.split(";")[0] || "no type"}): ${res.text.replace(/\s+/g, " ").slice(0, 220)}`;
+    }
     case "goto": {
       const target = new URL(action.value, page.url()).href;
       if (!sameOrigin(target, job.url)) return `Skipped: ${target.slice(0, 100)} is on another site.`;
@@ -562,10 +628,31 @@ async function writeReport(job) {
     "Write the final QA report from this log. Merge duplicate problems, keep only real ones, cite step numbers.",
     "Journeys: one per user flow you actually walked through; write instructions a test runner can repeat from the start URL.",
     "Use {{email}} and {{password}} placeholders for login steps.",
+    job.leads.length
+      ? `Leads from the quick scan, report each in 'leads':\n${job.leads.map((l, i) => `L${i + 1}. ${l}`).join("\n")}`
+      : "There were no quick-scan leads; return an empty 'leads' list.",
     "",
     "<exploration-log>",
     log,
     "</exploration-log>",
   ].join("\n");
   return askClaude({ system: SYSTEM, prompt, schema: REPORT_SCHEMA, timeoutMs: 3 * 60_000 });
+}
+
+/** Turns quick-scan results into short leads for the agent to check, most useful first. */
+function buildLeads(input) {
+  const scan = compactScan(input);
+  const leads = [];
+  for (const a of scan.failedApis) leads.push(`API ${a.method} ${a.url} failed (status ${a.actualStatus ?? "?"}): ${a.detail}`);
+  for (const t of Array.isArray(input.failedTests) ? input.failedTests.slice(0, 8) : []) {
+    const note = String(t.notes ?? "").replace(/\s+/g, " ").slice(0, 120);
+    leads.push(`Scan test failed: "${String(t.title ?? "").slice(0, 100)}" (expected: ${String(t.expected ?? "").slice(0, 100)})${note ? ` - ${note}` : ""}`);
+  }
+  for (const b of scan.failedButtons) leads.push(`Button "${b.label}" on ${b.pageUrl} failed: ${b.detail}`);
+  for (const l of scan.brokenLinks) leads.push(`Link "${l.text}" -> ${l.url} looks broken (${l.status}${l.reason ? `, ${l.reason}` : ""})`);
+  const errs = scan.consoleErrors.filter((c) => c.level === "error");
+  for (const c of errs.slice(0, 4)) leads.push(`Console error: ${c.message}`);
+  const high = scan.issues.filter((i) => ["critical", "high"].includes(String(i.severity).toLowerCase()));
+  for (const i of high.slice(0, 5)) leads.push(`${i.category} issue (${i.severity}): ${i.title}${i.element ? ` on ${i.element}` : ""}`);
+  return [...new Set(leads)].slice(0, 12).map((l) => l.slice(0, 260));
 }

@@ -18,11 +18,23 @@ export function checkAccessibility(doc: Document): AccessibilityIssue[] {
     }
   });
 
+  // Buttons name themselves with their value; hidden fields need no label.
+  const NO_LABEL_NEEDED = new Set(["hidden", "submit", "button", "reset", "image"]);
   doc.querySelectorAll("input, select, textarea").forEach((input) => {
+    const type = (input.getAttribute("type") ?? "").toLowerCase();
+    if (input.tagName === "INPUT" && NO_LABEL_NEEDED.has(type)) return;
     const id = input.id;
-    const hasLabel = id && doc.querySelector(`label[for="${id}"]`);
-    const hasAria = input.getAttribute("aria-label") || input.getAttribute("aria-labelledby");
-    if (!hasLabel && !hasAria) {
+    const hasForLabel = Boolean(id && doc.querySelector(`label[for="${CSS.escape(id)}"]`));
+    // <label>Email <input></label> is a valid (implicit) label.
+    const wrappingLabel = input.closest("label");
+    const hasWrappingLabel = Boolean(wrappingLabel && (wrappingLabel.textContent ?? "").trim());
+    const labelledBy = (input.getAttribute("aria-labelledby") ?? "")
+      .split(/\s+/)
+      .filter(Boolean)
+      .some((ref) => (doc.getElementById(ref)?.textContent ?? "").trim());
+    const hasAria = Boolean(input.getAttribute("aria-label")?.trim()) || labelledBy;
+    const hasTitle = Boolean(input.getAttribute("title")?.trim());
+    if (!hasForLabel && !hasWrappingLabel && !hasAria && !hasTitle) {
       issues.push({
         type: "Missing Label",
         element: elementRef(input, doc),

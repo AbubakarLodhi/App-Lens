@@ -32,12 +32,16 @@ export interface ExploreReport {
   summary: string;
   findings: (ExploreFinding & { steps: number[]; reproduce: string; fix: string })[];
   journeys: { name: string; result: "passed" | "failed" | "partial"; note: string; instructions: string }[];
+  leads?: { lead: string; result: "confirmed" | "not-reproduced" | "explained" | "not-checked"; note: string }[];
 }
 
 export interface ExploreJob {
   id: string;
   url: string;
   goal: string;
+  source?: "scan" | "explore";
+  scanKey?: string | null;
+  leads?: string[];
   viewport: string;
   maxSteps: number;
   allowSubmit: boolean;
@@ -65,6 +69,8 @@ export interface ExploreJobSummary {
   finishedAt: string | null;
   stepCount: number;
   verdict: ExploreReport["verdict"] | null;
+  source?: "scan" | "explore";
+  scanKey?: string | null;
 }
 
 const authHeaders = (): Record<string, string> => {
@@ -95,9 +101,11 @@ export const exploreApi = {
     goal: string;
     maxSteps: number;
     viewport: string;
-    allowSubmit: boolean;
+    allowSubmit?: boolean;
     email?: string;
     password?: string;
+    scan?: unknown;
+    source?: "scan" | "explore";
   }) => request<{ job: ExploreJob }>("", { method: "POST", body: JSON.stringify(input) }).then((d) => d.job),
   get: (id: string) => request<{ job: ExploreJob }>(`/${id}`).then((d) => d.job),
   stop: (id: string) => request<{ job: ExploreJob }>(`/${id}/stop`, { method: "POST" }).then((d) => d.job),

@@ -54,8 +54,8 @@ router.post("/explore", (req, res) => {
   const running = runningJobFor(userId);
   if (running) return res.status(409).json({ error: "You already have an exploration running.", job: publicJob(running) });
   try {
-    const { url, goal, maxSteps, viewport, allowSubmit, email, password } = req.body ?? {};
-    const job = startExploration({ userId, url, goal, maxSteps, viewport, allowSubmit, email, password });
+    const { url, goal, maxSteps, viewport, allowSubmit, email, password, scan, source } = req.body ?? {};
+    const job = startExploration({ userId, url, goal, maxSteps, viewport, allowSubmit, email, password, scan, source });
     res.status(201).json({ job: publicJob(job) });
   } catch (e) {
     res.status(e?.status ?? 500).json({ error: String(e?.message ?? e) });
