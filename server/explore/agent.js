@@ -78,13 +78,13 @@ const ACTION_ITEM = {
   properties: {
     type: {
       type: "string",
-      enum: ["click", "fill", "select", "check", "press", "scroll", "back", "goto", "request", "inspect", "finish"],
+      enum: ["click", "hover", "fill", "select", "check", "press", "scroll", "back", "goto", "request", "inspect", "finish"],
     },
-    ref: { type: "string", description: "Element number from the list (#12 -> '12') for click/fill/select/check. Else empty." },
+    ref: { type: "string", description: "Element number from the list (#12 -> '12') for click/hover/fill/select/check. Else empty." },
     value: {
       type: "string",
       description:
-        "Text to type, option label, key name (Enter, Escape), 'down'/'up' for scroll, a same-site URL for goto, 'METHOD /path' for request (re-test an API), or a CSS selector for inspect (read the page's code, e.g. 'meta[name=description]', 'img:not([alt])'). Else empty.",
+        "Text to type, option label, key name (Enter, Escape), 'down'/'up' or a section's visible text for scroll (scrolls to it and waits for animations), a same-site URL for goto, 'METHOD /path' for request (re-test an API), or a CSS selector for inspect (read the page's code, e.g. 'meta[name=description]', 'img:not([alt])'). Else empty.",
     },
     body: { type: "string", description: "JSON body for a POST/PUT/PATCH request. Else empty." },
     label: { type: "string", description: "Human name of the target, e.g. 'Sign up button'." },
@@ -238,6 +238,11 @@ const SYSTEM = [
   "Order of work: first recheck the known bugs from the last run (is each one fixed?), then the quick-scan leads",
   "(reproduce each, re-test failing API calls with 'request', find out why they fail), then the main journeys.",
   "A lead you can't reproduce is worth saying so, not a finding.",
+  "After each click AppLens reports its Effect (URL, scroll, text, dialogs). Call a control dead only when the Effect says no change was detected;",
+  "a scroll to a section or new text counts as working. If the outcome says AppLens clicked a different element than you meant, retry with the right one.",
+  "Numbers and content can animate in when scrolled into view (counters that start at 0): use scroll with the section's text as value, then read the next step's text before reporting them.",
+  "Some menus and card panels only appear on hover: use 'hover' on the card or menu, then click what appears in the next step.",
+  "If a click fails because the element is hidden, off-screen or inside a carousel, that is usually AppLens's limit, not a site bug: try another way (the carousel arrows, the link's page) before reporting it.",
   "Choose 'finish' when the main journeys are covered or the site has nothing left to test.",
 ].join(" ");
 
@@ -765,7 +770,10 @@ async function runJob(job) {
             throw new Error("AppLens's browser closed during the exploration (often a server restart). Run it again.");
           }
           step.status = "error";
-          outcome = `Action failed: ${msg.split("\n")[0].slice(0, 200)}`;
+          const notVisible = /not visible|outside of the viewport|intercepts pointer events|element is not stable/i.test(msg);
+          outcome = notVisible
+            ? "AppLens could not click it: the element is hidden, off-screen or covered (for example a carousel slide). This is not evidence of a site bug."
+            : `Action failed: ${msg.split("\n")[0].slice(0, 200)}`;
         }
         if (outcome.startsWith("Blocked") && step.status === "ok") step.status = "blocked";
         outcomes.push(planned.length > 1 ? `(${i + 1}) ${outcome}` : outcome);
@@ -838,22 +846,89 @@ function actionText(a) {
     case "goto": return `Opening ${a.value}`;
     case "request": return `Re-testing ${a.value}`;
     case "inspect": return `Reading the page code for ${a.value}`;
+    case "hover": return `Hovering over ${a.label || "an element"}`;
     default: return a.type;
   }
 }
 
+/** What a click or key press visibly did, so a scroll or an opened panel isn't mistaken for "nothing". */
+async function pageState(page) {
+  return page
+    .evaluate(() => ({
+      url: location.href,
+      y: Math.round(window.scrollY),
+      textLen: (document.body?.innerText ?? "").length,
+      dialogs: [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open], [aria-modal="true"]')].filter(
+        (d) => d.getBoundingClientRect().height > 0 && getComputedStyle(d).visibility !== "hidden",
+      ).length,
+      expanded: document.querySelectorAll('[aria-expanded="true"]').length,
+      // Theme toggles and similar only change classes and colours.
+      look: [
+        document.documentElement.className,
+        document.documentElement.getAttribute("data-theme"),
+        document.documentElement.style.colorScheme,
+        getComputedStyle(document.body).backgroundColor,
+        getComputedStyle(document.body).color,
+      ].join("|"),
+    }))
+    .catch(() => null);
+}
+
+function describeEffect(before, after) {
+  if (!before || !after) return "";
+  const bits = [];
+  if (after.url !== before.url) bits.push(`URL changed to ${after.url.slice(0, 120)}`);
+  const dy = after.y - before.y;
+  if (Math.abs(dy) >= 40) bits.push(`page scrolled ${dy > 0 ? "down" : "up"} ${Math.abs(dy)}px`);
+  const dt = after.textLen - before.textLen;
+  if (Math.abs(dt) >= 20) bits.push(`visible text ${dt > 0 ? "grew" : "shrank"} by ${Math.abs(dt)} characters`);
+  if (after.dialogs > before.dialogs) bits.push("a dialog opened");
+  if (after.dialogs < before.dialogs) bits.push("a dialog closed");
+  if (after.expanded > before.expanded) bits.push("something expanded");
+  if (after.expanded < before.expanded) bits.push("something collapsed");
+  if (after.look !== before.look) bits.push("the page colours or theme changed");
+  return bits.length ? ` Effect: ${bits.join(", ")}.` : " Effect: no URL, scroll, text, dialog or colour change detected.";
+}
+
+const LABEL_STOP = new Set(["the", "a", "an", "button", "btn", "link", "icon", "field", "input", "box", "card", "first", "second",
+  "third", "last", "top", "bottom", "main", "nav", "menu", "item", "option", "dropdown", "checkbox", "page", "section", "tab"]);
+const labelTokens = (label) =>
+  String(label || "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter((t) => t.length > 2 && !LABEL_STOP.has(t));
+const candidateWords = (c) =>
+  [c.text, c.label, c.ariaLabel, c.placeholder, c.value, c.title, c.alt, c.name, c.id].join(" ").toLowerCase();
+const shortName = (c) => `#${c.ref} <${c.tag}> "${String(c.text || c.ariaLabel || c.label || c.placeholder || c.title || c.alt || c.name || "").slice(0, 50)}"`;
+
 async function perform(job, page, action, candidates) {
+  // Claude names the target in `label`; if the numbered element plainly isn't that, use the one that is.
   const locate = () => {
     const ref = String(action.ref ?? "").replace(/^#/, "");
-    const c = candidates.find((x) => x.ref === ref);
+    let c = candidates.find((x) => x.ref === ref);
+    let note = "";
+    const tokens = labelTokens(action.label);
+    const score = (x) => tokens.filter((t) => candidateWords(x).includes(t)).length;
+    if (tokens.length && (!c || score(c) === 0)) {
+      const ranked = candidates.map((x) => ({ x, s: score(x) })).filter((r) => r.s > 0).sort((a, b) => b.s - a.s);
+      const best = ranked[0];
+      const unique = best && (ranked.length === 1 || ranked[1].s < best.s);
+      if (best && unique && best.s >= Math.ceil(tokens.length / 2)) {
+        note = c ? ` (#${ref} was ${shortName(c).slice(String(c.ref).length + 2)}, not "${action.label}", so AppLens used #${best.x.ref})` : "";
+        c = best.x;
+      } else if (c) {
+        note = ` (note: #${ref} is ${shortName(c).slice(String(c.ref).length + 2)}, which may not be "${action.label}")`;
+      }
+    }
     if (!c) throw new Error(`Element #${ref} is not on the page.`);
-    return { c, loc: page.locator(`[${REF_ATTR}="${ref}"]`).first() };
+    return { c, note, loc: page.locator(`[${REF_ATTR}="${c.ref}"]`).first() };
   };
   const words = (c) => [c.text, c.label, c.ariaLabel, c.value, c.title, c.name, c.id, c.href].join(" ");
 
   switch (action.type) {
     case "click": {
-      const { c, loc } = locate();
+      const { c, loc, note } = locate();
       if (DANGER.test(words(c))) return `Blocked: "${c.text || c.label || c.ariaLabel}" looks like a payment, delete, send or log-out control.`;
       if (!job.allowSubmit) {
         const kind = await loc.evaluate(submitKindInPage, "click").catch(() => "other");
@@ -863,13 +938,26 @@ async function perform(job, page, action, candidates) {
         return `Skipped: the link goes to another site (${c.href.slice(0, 100)}).`;
       }
       await loc.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
+      const before = await pageState(page);
       await loc.click({ timeout: 6000 });
-      return "Clicked.";
+      // Smooth scrolls, animations and client-side routing finish a moment after the click.
+      await page.waitForTimeout(900);
+      await waitForNetworkQuiet(page, { idleMs: 400, timeoutMs: 4000 });
+      return `Clicked ${shortName(c)}.${note}${describeEffect(before, await pageState(page))}`;
+    }
+    case "hover": {
+      // Opens hover menus and panels; the next step's control list shows what appeared.
+      const { c, loc, note } = locate();
+      await loc.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
+      const before = await pageState(page);
+      await loc.hover({ timeout: 5000 });
+      await page.waitForTimeout(700);
+      return `Hovered over ${shortName(c)}.${note}${describeEffect(before, await pageState(page))} (The mouse stays there for the next step.)`;
     }
     case "fill": {
-      const { loc } = locate();
+      const { c, loc, note } = locate();
       await loc.fill(fillSecrets(job, action.value), { timeout: 6000 });
-      return "Typed the text.";
+      return `Typed the text into ${shortName(c)}.${note}`;
     }
     case "select": {
       const { loc } = locate();
@@ -892,13 +980,33 @@ async function perform(job, page, action, candidates) {
         const kind = (await focused.count().catch(() => 0)) ? await focused.evaluate(submitKindInPage, "press").catch(() => "other") : "none";
         if (kind === "other") return "Blocked: submitting forms is turned off for this exploration (search forms are allowed).";
       }
+      const before = await pageState(page);
       await page.keyboard.press(key);
-      return `Pressed ${key}.`;
+      await page.waitForTimeout(700);
+      await waitForNetworkQuiet(page, { idleMs: 400, timeoutMs: 4000 });
+      return `Pressed ${key}.${describeEffect(before, await pageState(page))}`;
     }
     case "scroll": {
-      await page.mouse.wheel(0, /up/i.test(action.value) ? -700 : 700);
-      await page.waitForTimeout(400);
-      return "Scrolled.";
+      const before = await pageState(page);
+      const target = String(action.value || "").trim();
+      let where = "";
+      if (target && !/^(up|down)$/i.test(target)) {
+        // "scroll" to a section by its text, e.g. "Completed Projects".
+        const loc = page.getByText(target, { exact: false }).first();
+        if (await loc.count().catch(() => 0)) {
+          await loc.scrollIntoViewIfNeeded({ timeout: 4000 }).catch(() => {});
+          await page.evaluate(() => window.scrollBy(0, -120)).catch(() => {});
+          where = ` to "${target.slice(0, 60)}"`;
+        } else {
+          await page.mouse.wheel(0, 700);
+          where = ` down (no text "${target.slice(0, 60)}" found)`;
+        }
+      } else {
+        await page.mouse.wheel(0, /up/i.test(target) ? -700 : 700);
+      }
+      // Count-up numbers and fade-ins run for a couple of seconds after they come into view.
+      await page.waitForTimeout(2500);
+      return `Scrolled${where}.${describeEffect(before, await pageState(page))}`;
     }
     case "back": {
       await page.goBack({ timeout: 10_000 });

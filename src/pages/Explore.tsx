@@ -58,6 +58,7 @@ function actionText(a: ExploreAction) {
     case "goto": return `Open ${a.value}`;
     case "request": return `Re-test ${a.value}`;
     case "inspect": return `Read the page code: ${a.value}`;
+    case "hover": return `Hover over ${a.label || "an element"}`;
     case "finish": return "Finish exploring";
     default: return a.type;
   }

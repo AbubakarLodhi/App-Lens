@@ -170,6 +170,9 @@ function evaluateChatbotCase(analysis: PageAnalysis): ExecutionOutcome {
       detail: bot.detail || "Chatbot replied with a site-relevant response",
     };
   }
+  if (bot.status === "skipped") {
+    return { status: "skipped", detail: bot.detail || "The chatbot could not be tested" };
+  }
   return {
     status: "fail",
     detail: bot.detail || "Chatbot response was not relevant to the website",

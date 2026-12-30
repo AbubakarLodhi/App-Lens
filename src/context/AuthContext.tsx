@@ -54,16 +54,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    fetchMe(stored)
-      .then(({ user: me }) => {
-        setToken(stored);
-        setUser(me);
-      })
-      .catch(() => {
-        localStorage.removeItem(STORAGE_KEY);
-        localStorage.removeItem("applens-auth-user");
-      })
-      .finally(() => setLoading(false));
+    // Sign out only when the server rejects the token. If the API is just unreachable (restart,
+    // deploy, network), keep the saved session and check again shortly.
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = (attempt: number) =>
+      fetchMe(stored)
+        .then(({ user: me }) => {
+          if (cancelled) return;
+          setToken(stored);
+          setUser(me);
+          localStorage.setItem("applens-auth-user", JSON.stringify(me));
+        })
+        .catch((err: { status?: number }) => {
+          if (cancelled) return;
+          if (err?.status === 401 || err?.status === 403 || err?.status === 404) {
+            localStorage.removeItem(STORAGE_KEY);
+            localStorage.removeItem("applens-auth-user");
+            setToken(null);
+            setUser(null);
+            return;
+          }
+          if (attempt === 0) {
+            try {
+              const cached = JSON.parse(localStorage.getItem("applens-auth-user") ?? "null") as AuthUser | null;
+              if (cached?.id) {
+                setToken(stored);
+                setUser(cached);
+              }
+            } catch {
+              /* no usable saved user: stay signed out until the API answers */
+            }
+          }
+          if (attempt < 5) timer = setTimeout(() => void check(attempt + 1), 3000 * (attempt + 1));
+        })
+        .finally(() => {
+          if (!cancelled && attempt === 0) setLoading(false);
+        });
+    void check(0);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
   }, []);
 
   const signIn = useCallback(

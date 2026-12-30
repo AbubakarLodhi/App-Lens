@@ -219,6 +219,8 @@ export async function runAutoAnalysis(
       warnings.unshift(
         `Chatbot detected — test message answered with a site-related response (${chatbotProbe.relevanceScore ?? 0}% relevance).`,
       );
+    } else if (chatbotProbe.status === "skipped") {
+      warnings.unshift(`Chatbot not tested — ${chatbotProbe.detail}`);
     } else {
       warnings.unshift(`Chatbot issue — ${chatbotProbe.detail}`);
     }

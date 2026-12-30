@@ -242,7 +242,7 @@ export async function explorePageButtons(page, pageUrl, candidates, options = {}
     if (seenSelectors.has(btn.selector)) continue;
     seenSelectors.add(btn.selector);
 
-    const label = (btn.text && btn.text !== "—" ? btn.text : btn.selector).slice(0, 80);
+    const label = (btn.text && btn.text !== "—" ? btn.text : btn.ariaLabel || btn.selector).slice(0, 80);
     log?.(`Clicking button: "${label}"`);
 
     const clickResult = await clickButtonAndTrack(page, btn.selector, label, pageUrl);

@@ -128,6 +128,8 @@ export interface UIElementInfo {
   id: string;
   classes: string;
   text: string;
+  /** aria-label, title or image alt: the name of an icon-only control. */
+  ariaLabel?: string;
   width: number;
   height: number;
   x: number;

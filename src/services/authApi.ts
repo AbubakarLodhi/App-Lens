@@ -30,7 +30,8 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
   const data = (await res.json().catch(() => ({}))) as { error?: string };
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    // status lets callers tell "token rejected" (401/403/404) from "server unreachable" (5xx).
+    throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status });
   }
   return data as T;
 }

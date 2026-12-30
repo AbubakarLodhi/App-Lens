@@ -2,7 +2,11 @@ import type { IssueSummary, PageAnalysis, ScanIssue } from "../types";
 import { explainBrokenLink, isBrokenLink } from "./linkChecker";
 import { resolveHref } from "./urlUtils";
 
-const MIN_TAP_SIZE = 44;
+/**
+ * WCAG 2.2 AA "Target Size (Minimum)": 24×24 CSS px, on every screen size. Scans capture the
+ * desktop layout, so the 44×44 touch guideline (WCAG AAA / phone apps) would flag most desktop navs.
+ */
+const MIN_TAP_SIZE = 24;
 const SLOW_LINK_MS = 3000;
 
 const SEVERITY_ORDER: Record<ScanIssue["severity"], number> = {
@@ -151,20 +155,25 @@ export function detectIssues(analysis: PageAnalysis): ScanIssue[] {
   }
 
   // ── UI Inspector — dimensions & components ─────────────
-  const smallTargets = analysis.elements.filter(
-    (el) =>
-      (el.tag === "button" || el.tag === "a") &&
-      el.width > 0 &&
-      el.height > 0 &&
-      (el.width < MIN_TAP_SIZE || el.height < MIN_TAP_SIZE),
-  );
+  // Links inside a line of text are exempt from the WCAG target-size rule.
+  const seenTargets = new Set<string>();
+  const smallTargets = analysis.elements.filter((el) => {
+    if (!(el.tag === "button" || el.tag === "a") || el.width <= 0 || el.height <= 0) return false;
+    if (el.width >= MIN_TAP_SIZE && el.height >= MIN_TAP_SIZE) return false;
+    if (el.tag === "a" && el.display === "inline") return false;
+    const name = (el.text && el.text !== "—" ? el.text : el.ariaLabel || el.selector).slice(0, 60);
+    if (seenTargets.has(name)) return false;
+    seenTargets.add(name);
+    return true;
+  });
   for (const el of smallTargets.slice(0, 8)) {
+    const name = (el.text && el.text !== "—" ? el.text : el.ariaLabel || el.selector).slice(0, 60);
     add(
       "ui-inspector",
       "medium",
       "/inspector",
-      `Small tap target: ${el.selector}`,
-      `Element is ${el.width}×${el.height}px. Minimum recommended touch target is ${MIN_TAP_SIZE}×${MIN_TAP_SIZE}px.`,
+      `Small click target: "${name}"`,
+      `This ${el.tag === "a" ? "link" : "button"} is ${el.width}×${el.height}px. WCAG 2.2 asks for at least ${MIN_TAP_SIZE}×${MIN_TAP_SIZE}px so it is easy to hit.`,
       el.selector,
     );
   }
@@ -266,11 +275,18 @@ export function detectIssues(analysis: PageAnalysis): ScanIssue[] {
 
   const chatbot = analysis.chatbotProbe;
   if (chatbot?.detected && chatbot.status === "fail") {
+    // Name the actual failure: no reply and a typing problem are not "unrelated answers".
+    const detail = chatbot.detail ?? "";
+    const title = /did not respond/i.test(detail)
+      ? "Chatbot did not reply"
+      : /could not type/i.test(detail)
+        ? "Could not type into the chatbot"
+        : "Chatbot response not related to website";
     add(
       "general",
       "high",
       "/chatbot",
-      "Chatbot response not related to website",
+      title,
       `${chatbot.detail}${chatbot.botResponse ? ` Bot said: "${chatbot.botResponse.slice(0, 160)}"` : ""}`,
       chatbot.launcherSelector ?? undefined,
     );

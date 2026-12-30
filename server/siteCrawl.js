@@ -314,7 +314,9 @@ export async function crawlSiteFromUrl(startUrl, options = {}) {
           log(
             chatbotProbe.status === "pass"
               ? "Chatbot OK — response appears related to the site."
-              : `Chatbot issue — ${chatbotProbe.detail}`,
+              : chatbotProbe.status === "skipped"
+                ? `Chatbot not tested — ${chatbotProbe.detail}`
+                : `Chatbot issue — ${chatbotProbe.detail}`,
           );
         } else {
           log("No chatbot found on first page — will not check again on other pages.");

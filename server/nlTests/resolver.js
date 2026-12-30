@@ -35,7 +35,18 @@ function collectCandidatesInPage({ refAttr, includeText }) {
       if (!(el instanceof HTMLInputElement && ["checkbox", "radio"].includes(el.type))) return false;
     }
     const s = getComputedStyle(el);
-    return s.visibility !== "hidden" && s.display !== "none" && Number(s.opacity) > 0.05;
+    if (s.visibility === "hidden" || s.display === "none" || Number(s.opacity) <= 0.05) return false;
+    // Clipped out of view by a container (carousel slides, horizontal scrollers): not clickable as is.
+    const r2 = el.getBoundingClientRect();
+    let a = el.parentElement;
+    for (let i = 0; a && a !== document.body && i < 10; i++, a = a.parentElement) {
+      const o = getComputedStyle(a);
+      if (/(hidden|clip)/.test(o.overflowX + o.overflowY)) {
+        const ar = a.getBoundingClientRect();
+        if (r2.right <= ar.left + 1 || r2.left >= ar.right - 1 || r2.bottom <= ar.top + 1 || r2.top >= ar.bottom - 1) return false;
+      }
+    }
+    return true;
   };
   const clean = (t) => (t || "").replace(/\s+/g, " ").trim().slice(0, 120);
   const labelFor = (el) => {

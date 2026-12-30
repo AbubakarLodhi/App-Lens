@@ -755,7 +755,12 @@ export default function ScanResults() {
               style={{ marginTop: 16 }}
             >
               <strong>
-                Chatbot: {lastAnalysis.chatbotProbe.status === "pass" ? "Responded OK" : "Needs review"}
+                Chatbot:{" "}
+                {lastAnalysis.chatbotProbe.status === "pass"
+                  ? "Responded OK"
+                  : lastAnalysis.chatbotProbe.status === "skipped"
+                    ? "Not tested"
+                    : "Needs review"}
               </strong>
               <p>{lastAnalysis.chatbotProbe.detail}</p>
             </div>

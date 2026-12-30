@@ -536,14 +536,17 @@ export async function probeChatbot(page, pageUrl, options = {}) {
     }
 
     if (!chatInput?.handle) {
+      // No message box usually means this isn't a chatbot at all (a WhatsApp, call or contact
+      // launcher), so report "not tested" instead of a failed chatbot.
       return {
         ...base,
         detected: true,
-        status: "fail",
+        status: "skipped",
         widgetType: detection.widgetType,
         launcherSelector: detection.launcherSelector,
         related: false,
-        detail: "Chatbot found but the message box inside the chat widget could not be located.",
+        detail:
+          "A chat-style button was found, but no chat message box opened (it may be a WhatsApp, call or contact link), so the chatbot was not tested.",
       };
     }
 

@@ -72,27 +72,38 @@ const SELECTOR_HELPERS = `
     if (typeof CSS !== "undefined" && CSS.escape) return CSS.escape(v);
     return v.replace(/([!"#$%&'()*+,./:;<=>?@[\\\\\\]^\\\`{|}~])/g, "\\\\$1");
   }
+  // Classes that change with state or are utility values (hover:, lg:, bg-[#000], border-white/25)
+  // break selectors when the page re-renders, so only a few plain, stable classes are used.
+  function stableClasses(el) {
+    return Array.from(el.classList)
+      .filter((c) => c && /^[a-zA-Z_][\\w-]*$/.test(c) && c.length <= 40)
+      .filter((c) => !/^(active|open|opened|show|shown|hidden|visible|selected|current|focus|hover|disabled|expanded|collapsed|is-.+|has-.+)$/i.test(c))
+      .slice(0, 3);
+  }
   function buildSel(el) {
     const tag = el.tagName.toLowerCase();
     const id = (el.id || "").trim();
-    if (id) return "#" + escId(id);
+    // Framework-generated ids (React useId ":r1:", Radix, Headless UI) change between renders.
+    if (id && !/^:|radix-|headlessui-|^[0-9a-f-]{16,}$/i.test(id)) return "#" + escId(id);
     const testId = (el.getAttribute("data-testid") || "").trim();
     if (testId) return '[data-testid="' + esc(testId) + '"]';
     const name = (el.getAttribute("name") || "").trim();
     if (name && ["input", "select", "textarea", "button"].indexOf(tag) >= 0) {
       return tag + '[name="' + esc(name) + '"]';
     }
-    const classes = Array.from(el.classList).filter(Boolean);
-    if (classes.length > 0) return tag + classes.map((c) => "." + escId(c)).join("");
-    if (tag === "input") {
-      const type = (el.getAttribute("type") || "").trim();
-      if (type) return 'input[type="' + esc(type) + '"]';
-    }
+    const aria = (el.getAttribute("aria-label") || "").trim();
+    if (aria) return tag + '[aria-label="' + esc(aria) + '"]';
     if (tag === "a") {
       const href = (el.getAttribute("href") || "").trim();
       if (href && href !== "#" && href.indexOf("javascript:") !== 0) {
         return 'a[href="' + esc(href) + '"]';
       }
+    }
+    const classes = stableClasses(el);
+    if (classes.length > 0) return tag + classes.map((c) => "." + escId(c)).join("");
+    if (tag === "input") {
+      const type = (el.getAttribute("type") || "").trim();
+      if (type) return 'input[type="' + esc(type) + '"]';
     }
     if (tag === "img") {
       const src = (el.getAttribute("src") || "").trim();
@@ -122,6 +133,19 @@ const SELECTOR_HELPERS = `
         if (countSel(nth) === 1) return nth;
       }
     }
+    // Same control repeated (desktop and mobile headers): prefix the nearest distinguishing
+    // ancestors until the selector matches exactly this element.
+    let sel = direct;
+    let node = el;
+    for (let depth = 0; depth < 6 && node.parentElement && node.parentElement !== document.body; depth++) {
+      const up = node.parentElement;
+      const peers = Array.from(up.parentElement ? up.parentElement.children : []).filter((c) => c.tagName === up.tagName);
+      const part = buildSel(up) + (peers.length > 1 ? ":nth-of-type(" + (peers.indexOf(up) + 1) + ")" : "");
+      sel = part + " " + sel;
+      const matches = (() => { try { return document.querySelectorAll(sel); } catch (e) { return []; } })();
+      if (matches.length === 1 && matches[0] === el) return sel;
+      node = up;
+    }
     return direct;
   }
 `;
@@ -142,6 +166,8 @@ const INSPECT_ELEMENTS_SCRIPT = `(() => {
       id: el.id || "—",
       classes: el.className?.toString?.() || "—",
       text: text || "—",
+      // Name for icon-only controls, which have no text.
+      ariaLabel: (el.getAttribute("aria-label") || el.getAttribute("title") || (el.tagName === "IMG" ? el.getAttribute("alt") : el.querySelector("img[alt]")?.getAttribute("alt")) || "").trim().slice(0, 80),
       width: Math.round(rect.width),
       height: Math.round(rect.height),
       x: Math.round(rect.x),

@@ -98,6 +98,7 @@ export function isUniqueAmongScanned(selector: string, elements: UIElementInfo[]
 
 export function elementLabel(el: UIElementInfo): string {
   if (el.text && el.text !== "—") return el.text.slice(0, 50);
+  if (el.ariaLabel) return el.ariaLabel.slice(0, 50);
   if (el.id && el.id !== "—") return `#${el.id}`;
   if (el.classes && el.classes !== "—") return el.classes.slice(0, 50);
   return el.selector;
