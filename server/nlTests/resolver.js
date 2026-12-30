@@ -26,6 +26,14 @@ function collectCandidatesInPage({ refAttr, includeText }) {
       // Hidden native inputs styled via their label still count.
       if (!(el instanceof HTMLInputElement && ["checkbox", "radio"].includes(el.type))) return false;
     }
+    // Content of a closed <details> still has a layout box but can't be seen or clicked
+    // (its <summary> can). checkVisibility() also covers content-visibility and hidden ancestors;
+    // opacity is left out because scroll-reveal sections sit at opacity 0 until scrolled to.
+    const closed = el.closest("details:not([open])");
+    if (closed && !el.closest("summary")) return false;
+    if (typeof el.checkVisibility === "function" && !el.checkVisibility({ visibilityProperty: true })) {
+      if (!(el instanceof HTMLInputElement && ["checkbox", "radio"].includes(el.type))) return false;
+    }
     const s = getComputedStyle(el);
     return s.visibility !== "hidden" && s.display !== "none" && Number(s.opacity) > 0.05;
   };

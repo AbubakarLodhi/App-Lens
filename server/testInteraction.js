@@ -384,6 +384,19 @@ async function runImageLoadTest(page, selector) {
     : { status: "fail", detail: result.detail };
 }
 
+/** True when href resolves to the same page as currentUrl (ignoring #fragment and a trailing slash). */
+function pointsToSamePage(href, currentUrl) {
+  if (!href || href.startsWith("#") || /^(javascript|mailto|tel):/i.test(href)) return false;
+  try {
+    const target = new URL(href, currentUrl);
+    const current = new URL(currentUrl);
+    const path = (u) => u.pathname.replace(/\/+$/, "") || "/";
+    return target.origin === current.origin && path(target) === path(current) && target.search === current.search;
+  } catch {
+    return false;
+  }
+}
+
 async function runLinkNavigateTest(page, selector) {
   await scrollSelectorIntoView(page, selector);
 
@@ -405,6 +418,11 @@ async function runLinkNavigateTest(page, selector) {
   const afterUrl = page.url();
   if (afterUrl !== beforeUrl) {
     return { status: "pass", detail: `Navigated to ${afterUrl}` };
+  }
+
+  // A link to the page you are already on (a logo or "Home" on the home page) correctly stays put.
+  if (pointsToSamePage(href, beforeUrl)) {
+    return { status: "pass", detail: "Link points to the current page, so staying on it is correct" };
   }
 
   if (href.startsWith("#")) {

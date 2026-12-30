@@ -9,12 +9,33 @@ export function checkAccessibility(doc: Document): AccessibilityIssue[] {
   const issues: AccessibilityIssue[] = [];
 
   doc.querySelectorAll("img").forEach((img) => {
-    if (!img.getAttribute("alt")) {
+    // Hidden from screen readers on purpose: no alt needed.
+    const role = (img.getAttribute("role") ?? "").toLowerCase();
+    if (img.closest('[aria-hidden="true"]') || role === "presentation" || role === "none") return;
+    if (!img.hasAttribute("alt")) {
       issues.push({
         type: "Missing Alt Text",
         element: elementRef(img, doc),
         message: `Image ${elementRef(img, doc)} is missing alt attribute`,
       });
+      return;
+    }
+    // alt="" marks a decorative image (valid), unless the image is all a link or button has to name it.
+    if ((img.getAttribute("alt") ?? "").trim() === "") {
+      const control = img.closest("a[href], button");
+      const named =
+        control &&
+        ((control.textContent ?? "").trim() ||
+          control.getAttribute("aria-label")?.trim() ||
+          control.getAttribute("title")?.trim() ||
+          [...control.querySelectorAll("img[alt]")].some((i) => (i.getAttribute("alt") ?? "").trim()));
+      if (control && !named) {
+        issues.push({
+          type: "Missing Alt Text",
+          element: elementRef(img, doc),
+          message: `Image ${elementRef(img, doc)} is the only content of a link or button but has empty alt text, so the control has no name`,
+        });
+      }
     }
   });
 
@@ -82,7 +103,12 @@ export function checkAccessibility(doc: Document): AccessibilityIssue[] {
 
 export function checkSeo(doc: Document): SeoReport {
   const images = doc.querySelectorAll("img");
-  const missingAlt = Array.from(images).filter((img) => !img.getAttribute("alt")).length;
+  // A missing alt attribute counts; alt="" (decorative) and images hidden from screen readers don't.
+  const missingAlt = Array.from(images).filter((img) => {
+    const role = (img.getAttribute("role") ?? "").toLowerCase();
+    if (img.closest('[aria-hidden="true"]') || role === "presentation" || role === "none") return false;
+    return !img.hasAttribute("alt");
+  }).length;
 
   return {
     hasTitle: !!doc.title,

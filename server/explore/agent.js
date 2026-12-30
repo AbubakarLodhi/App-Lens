@@ -40,6 +40,30 @@ const MAX_KNOWN_PAGES = 40;
 const DANGER =
   /\b(pay|payment|purchase|buy|order now|place order|confirm order|complete order|checkout|check out|subscribe|donate|transfer|send money|delete|remove account|close account|deactivate|unsubscribe|cancel subscription|log ?out|sign ?out)\b/i;
 
+/**
+ * Runs in the page (passed to Playwright as is, so no eval and no CSP trouble).
+ * Returns "none" when the action submits no form, "search" for a search form, else "other".
+ * Searches only read data, so they are allowed even when submits are off. A form counts as a
+ * search only if it looks like one and has no fields that send personal data or messages.
+ * mode "click": el is the clicked element; mode "press": el is the focused element (Enter).
+ */
+function submitKindInPage(el, mode) {
+  const form = el?.closest?.("form");
+  if (!form) return "none";
+  if (mode === "click" && !(el.type === "submit" || (el.tagName === "BUTTON" && !el.getAttribute("type")))) return "none";
+  if (form.querySelector('input[type="password"], input[type="email"], input[type="tel"], input[type="file"], textarea')) return "other";
+  if ((form.getAttribute("method") || "").toLowerCase() === "post") return "other";
+  const searchy = (v) => /^(q|query|search|s|keyword|keywords|term)$/i.test(v || "");
+  const isSearch =
+    form.getAttribute("role") === "search" ||
+    Boolean(form.closest('[role="search"]')) ||
+    Boolean(form.querySelector('input[type="search"]')) ||
+    [...form.querySelectorAll("input")].some(
+      (i) => searchy(i.name) || searchy(i.id) || /search/i.test(i.placeholder || "") || /search/i.test(i.getAttribute("aria-label") || ""),
+    );
+  return isSearch ? "search" : "other";
+}
+
 /** Actions that only change form state: more actions may follow them in the same step. */
 const CHAINABLE = new Set(["fill", "select", "check"]);
 
@@ -452,6 +476,17 @@ async function pageFacts(page) {
       const meta = (sel) => document.querySelector(sel)?.getAttribute("content") ?? null;
       const imgs = [...document.images];
       const noAlt = imgs.filter((i) => !i.hasAttribute("alt"));
+      // Rendered size, or the image's own size when it is not laid out (hidden slide, lazy, collapsed).
+      const imgSize = (i) => {
+        const r = i.getBoundingClientRect();
+        if (r.width >= 2 && r.height >= 2) return { w: r.width, h: r.height };
+        return { w: Number(i.getAttribute("width")) || i.naturalWidth || 0, h: Number(i.getAttribute("height")) || i.naturalHeight || 0 };
+      };
+      // alt="" hides an image from screen readers: fine for decoration, wrong for big content images.
+      const emptyAltBig = imgs.filter((i) => {
+        if (i.getAttribute("alt") !== "" || i.getAttribute("role") === "presentation" || i.closest('[aria-hidden="true"]')) return false;
+        return imgSize(i).w >= 120 && imgSize(i).h >= 120;
+      });
       return {
         title: document.title || null,
         description: meta('meta[name="description"]'),
@@ -467,6 +502,11 @@ async function pageFacts(page) {
         images: imgs.length,
         imagesMissingAlt: noAlt.length,
         missingAltSamples: noAlt.slice(0, 3).map((i) => (i.currentSrc || i.src || "").slice(0, 100)),
+        emptyAltBig: emptyAltBig.length,
+        emptyAltSamples: emptyAltBig.slice(0, 3).map((i) => {
+          const { w, h } = imgSize(i);
+          return `${(i.currentSrc || i.src || "").slice(0, 90)} (${Math.round(w)}x${Math.round(h)})`;
+        }),
         forms: document.forms.length,
       };
     })
@@ -481,6 +521,7 @@ function factsText(f) {
     `canonical ${v(f.canonical)}; og:title ${v(f.ogTitle)}${f.robots ? `; robots "${f.robots}"` : ""}`,
     `h1 count ${f.h1Count}; headings: ${f.headings.join(", ") || "none"}`,
     `images ${f.images}, without alt ${f.imagesMissingAlt}${f.missingAltSamples.length ? ` (${f.missingAltSamples.join(", ")})` : ""}; forms ${f.forms}`,
+    `large images with EMPTY alt="" (hidden from screen readers; a problem unless purely decorative): ${f.emptyAltBig}${f.emptyAltSamples.length ? ` (${f.emptyAltSamples.join(", ")})` : ""}`,
   ].join("\n");
 }
 
@@ -609,7 +650,7 @@ async function runJob(job) {
       const stepsLeft = job.maxSteps - n + 1;
       const prompt = [
         `Goal: ${job.goal || "Explore the main user journeys and find bugs."}`,
-        `Step ${n} of ${job.maxSteps} (${stepsLeft} left, including this one). Viewport: ${job.viewport}. Form submits allowed: ${job.allowSubmit ? "yes" : "no (fill forms but do not submit)"}.`,
+        `Step ${n} of ${job.maxSteps} (${stepsLeft} left, including this one). Viewport: ${job.viewport}. Form submits allowed: ${job.allowSubmit ? "yes" : "only search forms (fill other forms but do not submit them)"}.`,
         job.hasLogin
           ? "Login placeholders available: {{email}} and {{password}}."
           : "No login details were given; do not try to log in with invented accounts.",
@@ -815,10 +856,8 @@ async function perform(job, page, action, candidates) {
       const { c, loc } = locate();
       if (DANGER.test(words(c))) return `Blocked: "${c.text || c.label || c.ariaLabel}" looks like a payment, delete, send or log-out control.`;
       if (!job.allowSubmit) {
-        const submits = await loc
-          .evaluate((el) => Boolean(el.closest("form")) && (el.type === "submit" || (el.tagName === "BUTTON" && !el.getAttribute("type"))))
-          .catch(() => false);
-        if (submits) return "Blocked: submitting forms is turned off for this exploration.";
+        const kind = await loc.evaluate(submitKindInPage, "click").catch(() => "other");
+        if (kind === "other") return "Blocked: submitting forms is turned off for this exploration (search forms are allowed).";
       }
       if (c.href && /^https?:/i.test(c.href) && !sameOrigin(new URL(c.href, page.url()).href, job.url)) {
         return `Skipped: the link goes to another site (${c.href.slice(0, 100)}).`;
@@ -849,8 +888,9 @@ async function perform(job, page, action, candidates) {
     case "press": {
       const key = String(action.value || "Enter");
       if (key.toLowerCase() === "enter" && !job.allowSubmit) {
-        const inForm = await page.evaluate(() => Boolean(document.activeElement?.closest?.("form"))).catch(() => false);
-        if (inForm) return "Blocked: submitting forms is turned off for this exploration.";
+        const focused = page.locator(":focus").first();
+        const kind = (await focused.count().catch(() => 0)) ? await focused.evaluate(submitKindInPage, "press").catch(() => "other") : "none";
+        if (kind === "other") return "Blocked: submitting forms is turned off for this exploration (search forms are allowed).";
       }
       await page.keyboard.press(key);
       return `Pressed ${key}.`;

@@ -331,7 +331,10 @@ export async function snapshotOpenPage(page, url, waitMs, push, response = null,
     .evaluate(() => (document.body?.innerText?.trim().length ?? 0) > 20)
     .catch(() => false);
 
-  if (hasContent && response?.ok?.()) {
+  // 304 Not Modified is a successful load from the browser cache, not an error.
+  const loadedOk = Boolean(response && (response.ok() || response.status() === 304));
+
+  if (hasContent && loadedOk) {
     const title = await page.title().catch(() => "");
     push(
       toConsoleEntry(
@@ -341,7 +344,7 @@ export async function snapshotOpenPage(page, url, waitMs, push, response = null,
         "page",
       ),
     );
-  } else if (response && !response.ok()) {
+  } else if (response && !loadedOk) {
     push(
       toConsoleEntry(
         url,
